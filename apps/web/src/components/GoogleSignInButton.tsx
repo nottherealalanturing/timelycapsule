@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useRef } from 'react';
+import { widthGatedRender } from '../lib/google-button';
 
 declare global {
   interface Window {
@@ -18,12 +19,6 @@ declare global {
 export interface GoogleSignInButtonProps {
   onCredential: (idToken: string) => void;
 }
-
-// GSI's own documented range — passing a value outside it is a silent no-op
-// on Google's side (the button falls back to some internal default), so the
-// measured width is clamped here rather than handed through raw.
-const GSI_MIN_WIDTH = 200;
-const GSI_MAX_WIDTH = 400;
 
 /**
  * Google Identity Services button — 02-UX-DESIGN.md §5.2 ("Apple + Google
@@ -59,12 +54,10 @@ export function GoogleSignInButton({ onCredential }: GoogleSignInButtonProps) {
     if (!clientId || !container) return;
 
     let initialized = false;
+    let draw: (() => void) | null = null;
 
     function renderAtCurrentWidth() {
       if (!window.google || !container) return;
-      const measured = container.getBoundingClientRect().width;
-      const width = Math.round(Math.min(GSI_MAX_WIDTH, Math.max(GSI_MIN_WIDTH, measured)));
-
       if (!initialized) {
         window.google.accounts.id.initialize({
           client_id: clientId!,
@@ -72,15 +65,17 @@ export function GoogleSignInButton({ onCredential }: GoogleSignInButtonProps) {
         });
         initialized = true;
       }
-      // renderButton() only appends, it never replaces or resizes an
-      // existing iframe — clearing first is what makes re-rendering at a
-      // new width (on resize/rotate) actually take effect.
-      container.innerHTML = '';
-      window.google.accounts.id.renderButton(container, {
-        theme: 'outline',
-        size: 'large',
-        width,
-      });
+      draw ??= widthGatedRender(
+        () => container.getBoundingClientRect().width,
+        (width) => {
+          // renderButton() only appends, it never replaces or resizes an
+          // existing iframe — clearing first is what makes re-rendering at a
+          // new width (on resize/rotate) actually take effect.
+          container.innerHTML = '';
+          window.google!.accounts.id.renderButton(container, { theme: 'outline', size: 'large', width });
+        },
+      );
+      draw();
     }
 
     // The container has zero width until layout settles (e.g. behind the
