@@ -73,6 +73,8 @@ import {
   ReorderCollectionItemsRequestSchema,
   ReportRequestSchema,
   RequestIdentityCodeResponseSchema,
+  RecoveryKeyRequestSchema,
+  RecoveryKeyResponseSchema,
   ResetPasswordRequestSchema,
   RevealResponseSchema,
   SearchResponseSchema,
@@ -270,6 +272,13 @@ export const authApi = {
     request('/auth/password/forgot', z.unknown(), {
       method: 'POST',
       body: ForgotPasswordRequestSchema.parse(input),
+    }),
+
+  /** Step 1 of a reset that keeps capsules openable: returns only the recovery-code wrap. Does not consume the token. */
+  getResetRecoveryKey: (token: string) =>
+    request('/auth/password/reset/recovery-key', RecoveryKeyResponseSchema, {
+      method: 'POST',
+      body: RecoveryKeyRequestSchema.parse({ token }),
     }),
 
   resetPassword: (input: ResetPasswordRequest) =>

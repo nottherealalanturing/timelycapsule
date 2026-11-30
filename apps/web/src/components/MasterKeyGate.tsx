@@ -9,7 +9,7 @@ import {
 } from '@tc/crypto';
 import { Button, Checkbox, Dialog, Input } from '@tc/ui-web';
 import { useState, type FormEvent, type ReactNode } from 'react';
-import { authApi } from '../lib/api-client';
+import { ApiClientError, authApi } from '../lib/api-client';
 import { useAuth } from '../lib/auth-context';
 import { RecoveryKit } from './RecoveryKit';
 import { useMasterKey } from '../lib/master-key-context';
@@ -88,8 +88,12 @@ export function MasterKeyGate({ children }: { children: ReactNode }) {
         setMasterKey(key);
         setPassword('');
         setRecoveryKit(formatRecoveryCode(recoveryCodeBytes));
-      } catch {
-        setError('Something went wrong. Please try again.');
+      } catch (err) {
+        setError(
+          err instanceof ApiClientError && err.code === 'invalid_credentials'
+            ? 'This account already has a password. Enter that password to set up encryption.'
+            : 'Something went wrong. Please try again.',
+        );
       } finally {
         setLoading(false);
       }
@@ -100,7 +104,7 @@ export function MasterKeyGate({ children }: { children: ReactNode }) {
         open
         onOpenChange={() => {}}
         title="Set a password to continue"
-        description="You signed up with Google, so there's no password yet — capsule content is end-to-end encrypted and needs one to unlock. This only takes a moment."
+        description="Capsule content is end-to-end encrypted and needs a password to unlock. If this account already has a password, enter it. If you signed up with Google, choose one now."
       >
         <form onSubmit={handleSetPassword} className="flex flex-col gap-4">
           <Input
@@ -130,7 +134,9 @@ export function MasterKeyGate({ children }: { children: ReactNode }) {
       await unlockWithPassword(user!.masterKeyWrap, password);
       setPassword('');
     } catch {
-      setError('Wrong password. Try again.');
+      setError(
+        'That password does not open your capsules. If you reset it without your recovery code, log out and use “Forgot password?” again with the code.',
+      );
     } finally {
       setLoading(false);
     }
