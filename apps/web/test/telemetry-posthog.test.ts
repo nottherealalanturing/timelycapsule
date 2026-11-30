@@ -43,6 +43,28 @@ describe('PostHog outgoing payloads', () => {
     expect(all).toContain('https://timelycapsule.com/c/[id]'); // templated, not raw
   });
 
+  it('drops every event the app does not send itself, including web vitals and heatmaps', async () => {
+    const before = browser.sent.length;
+    const vitals = { $current_url: REVEAL_URL, $web_vitals_LCP_event: { $current_url: REVEAL_URL, value: 1 } };
+    posthog.capture('$web_vitals', vitals);
+    posthog.capture('$$heatmap', { $heatmap_data: { [REVEAL_URL]: [{ x: 1, y: 1 }] } });
+    posthog.capture('$exception', { $exception_list: [{ value: REVEAL_URL }] });
+    posthog.capture('some_future_event', { link: REVEAL_URL });
+    await settle();
+    expect(browser.sent.length).toBe(before);
+  });
+
+  it('strips heatmap and vitals data attached to an allowed event', async () => {
+    posthog.capture('$pageview', {
+      $current_url: '/pricing',
+      $heatmap_data: { [REVEAL_URL]: [{ x: 1, y: 1 }] },
+      $web_vitals_LCP_event: { $current_url: REVEAL_URL },
+    });
+    await settle();
+    expect(survivors(browser.allPayloads())).toEqual([]);
+    expect(browser.allPayloads()).not.toContain('$heatmap_data');
+  });
+
   it('never calls the flags endpoint, which would bypass before_send', async () => {
     await settle();
     expect(browser.sent.filter((r) => /\/(flags|decide)\b/.test(r.url))).toEqual([]);

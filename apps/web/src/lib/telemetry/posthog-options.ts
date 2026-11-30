@@ -17,8 +17,15 @@ const VERBATIM = new Set(['token', 'distinct_id', '$device_id', '$session_id', '
 /** This app's own structural event properties (see analytics.ts). */
 const APP_PROPERTIES = new Set(['type']);
 
+/**
+ * The only events this app sends. The SDK can add its own (`$web_vitals`,
+ * heatmap and exception events) when a project setting asks for them; the
+ * July 31 capsule key left the browser exactly that way.
+ */
+const EVENTS = new Set(['$pageview', 'signup_completed', 'composer_opened', 'content_added', 'schedule_set', 'capsule_sealed']);
+
 export function sanitizePostHogEvent(event: CaptureResult | null): CaptureResult | null {
-  if (!event || isOnSensitivePage()) return null;
+  if (!event || !EVENTS.has(event.event) || isOnSensitivePage()) return null;
   const source = (event.properties ?? {}) as Record<string, unknown>;
   const properties: Record<string, unknown> = {};
   for (const [name, value] of Object.entries(source)) {

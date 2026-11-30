@@ -36,3 +36,15 @@ goes through `src/lib/telemetry/`. When upgrading either SDK or adding an event
 property, run `pnpm --filter @tc/web run test`: it inspects the real outgoing payloads.
 Do not enable tracing, replay, autocapture or PostHog feature flags without extending
 those tests first (`/flags` requests bypass `before_send`).
+
+## Turning telemetry back on
+Keep `TC_TELEMETRY=off` until all of these pass. With it off, no key is compiled in, the
+CSP does not allow either service, and the deploy check refuses a bundle containing a key.
+1. The telemetry tests pass on the exact commit to be deployed.
+2. A telemetry-on **preview** build, pointed at a *separate test* PostHog and Sentry project, is
+   driven through a test capsule link, in-app navigation, reset and guest pages; every outgoing
+   request is inspected and contains no key, token, email or capsule text.
+3. In the PostHog project: web vitals, heatmaps, session replay and exception capture are off.
+4. Only then build with `TC_TELEMETRY=on`, deploy with `TC_ALLOW_TELEMETRY=verified`, and
+   re-enable the Sentry client key.
+

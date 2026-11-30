@@ -28,4 +28,20 @@ if (local) {
   console.error(`REFUSE: the built JavaScript contains a local API URL (${local[0]}).`);
   process.exit(1);
 }
-console.log(`OK: ${files.length} files, production API URL present, no local API URL.`);
+// Telemetry stays out until its outgoing data has been verified on a preview
+// (BUILD.md). Allowing it is a separate, deliberate act at deploy time.
+const telemetry = [
+  ['a PostHog project key', /\bphc_[A-Za-z0-9]{20,}\b/],
+  ['a Sentry DSN', /https:\/\/[0-9a-f]{20,}@[a-z0-9.-]+\.sentry\.io\/\d+/],
+].filter(([, pattern]) => pattern.test(bundle));
+if (telemetry.length && process.env.TC_ALLOW_TELEMETRY !== 'verified') {
+  console.error(
+    `REFUSE: the built JavaScript contains ${telemetry.map(([name]) => name).join(' and ')}. ` +
+      'Build with TC_TELEMETRY=off, or set TC_ALLOW_TELEMETRY=verified after the checks in BUILD.md.',
+  );
+  process.exit(1);
+}
+console.log(
+  `OK: ${files.length} files, production API URL present, no local API URL, ` +
+    (telemetry.length ? 'telemetry present and explicitly allowed.' : 'no telemetry keys.'),
+);

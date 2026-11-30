@@ -88,11 +88,12 @@ export function connectSources(env: Env): string[] {
     'https://usercontent.timelycapsule.com',
     'https://*.r2.cloudflarestorage.com',
     'https://accounts.google.com',
-    'https://us.i.posthog.com',
-    'https://*.ingest.sentry.io',
-    'https://*.ingest.us.sentry.io',
-    'https://*.ingest.de.sentry.io',
   ];
+  // With telemetry off the browser itself refuses to contact either service,
+  // whatever the JavaScript tries to do.
+  if (env.TC_TELEMETRY === 'on') {
+    sources.push('https://us.i.posthog.com', 'https://*.ingest.sentry.io', 'https://*.ingest.us.sentry.io', 'https://*.ingest.de.sentry.io');
+  }
   if (env.TC_BUILD_TARGET === 'local') {
     // Local stand-ins for analytics and error tracking.
     for (const value of [env.NEXT_PUBLIC_POSTHOG_HOST, env.NEXT_PUBLIC_SENTRY_DSN]) {

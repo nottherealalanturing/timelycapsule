@@ -49,6 +49,12 @@ describe('production build configuration', () => {
     expect(buildEnvProblems({ ...good, TC_BUILD_TARGET: 'staging' })).toHaveLength(1);
   });
 
+  it('lets the browser reach PostHog and Sentry only when telemetry is on', () => {
+    expect(connectSources(good).join(' ')).not.toMatch(/posthog|sentry/i);
+    expect(connectSources({ ...committed }).join(' ')).not.toMatch(/posthog|sentry/i);
+    expect(connectSources(telemetry)).toContain('https://us.i.posthog.com');
+  });
+
   it('keeps localhost out of the production CSP', () => {
     expect(connectSources(good).join(' ')).not.toMatch(/localhost|127\.0\.0\.1/);
     expect(connectSources(good)).toContain('https://api.timelycapsule.com');
