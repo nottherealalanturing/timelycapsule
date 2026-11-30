@@ -27,8 +27,26 @@ export const QUARANTINE_DOMAIN = 'quarantine.invalid';
  * are recorded in the audit log, so support can reverse this for an owner who
  * simply never finished verifying.
  *
- * Call inside a transaction with the creation of the replacement account.
+ * Call inside a transaction with the creation of the replacement account,
+ * after `lockStillUnverified` has returned the row.
  */
+/** Thrown when the account changed between being read and being locked; the caller starts again. */
+export class AccountChangedError extends Error {}
+
+/**
+ * Locks the row and confirms it is still what was read outside the
+ * transaction. Without this, an owner who verified their email in between (or a
+ * second Google sign-in that already moved the account) would be acted on from
+ * stale data, and a legitimate account could be suspended.
+ */
+export async function lockStillUnverified(db: Database, user: UserRow): Promise<UserRow> {
+  const [current] = await db.select().from(users).where(eq(users.id, user.id)).for('update').limit(1);
+  if (!current || current.emailVerifiedAt || current.email !== user.email || current.status !== user.status) {
+    throw new AccountChangedError('Account changed during Google sign-in');
+  }
+  return current;
+}
+
 export async function quarantineUnverifiedAccount(db: Database, user: UserRow, ip: string | null): Promise<void> {
   await revokeAllSessions(db, user.id);
   await db.update(emailOtpCodes).set({ usedAt: new Date() }).where(and(eq(emailOtpCodes.userId, user.id), isNull(emailOtpCodes.usedAt)));

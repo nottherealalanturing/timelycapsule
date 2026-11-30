@@ -5,7 +5,7 @@ import { oauthAccounts, users } from '../../db/schema/index.js';
 import { ApiError } from '../../lib/errors.js';
 import { sendNewDeviceAlert } from '../email/index.js';
 import { claimGhostRecipients } from './ghost-claim.js';
-import { quarantineUnverifiedAccount } from './quarantine.js';
+import { AccountChangedError, lockStillUnverified, quarantineUnverifiedAccount } from './quarantine.js';
 import { claimGuestSession } from '../guest/index.js';
 import { verifyGoogleIdToken, type GoogleIdTokenPayload } from './google.js';
 import {
@@ -130,6 +130,7 @@ export async function googleOAuth(
   meta: DeviceMeta,
   verify: (token: string) => Promise<GoogleIdTokenPayload> = verifyGoogleIdToken,
   guestToken?: string,
+  attempt = 0,
 ): Promise<{ created: boolean } & AuthResponse> {
   const payload = await verify(idToken);
   if (!payload.emailVerified) {
@@ -171,27 +172,36 @@ export async function googleOAuth(
         // Never a way around a suspension: refused, and left exactly as it is.
         throw ApiError.forbidden('Account is not active');
       }
-      user = await db.transaction(async (tx) => {
-        const scoped = tx as unknown as Database;
-        if (existingUser) {
-          await quarantineUnverifiedAccount(scoped, existingUser, meta.ip);
-        }
-        const [newUser] = (await scoped
-          .insert(users)
-          .values({
-            email: payload.email,
-            displayName: payload.name,
-            status: 'active',
-            emailVerifiedAt: new Date(),
-          })
-          .returning()) as [UserRow];
-        await scoped.insert(oauthAccounts).values({
-          userId: newUser.id,
-          provider: 'google',
-          providerUserId: payload.sub,
+      let replacement: UserRow;
+      try {
+        replacement = await db.transaction(async (tx) => {
+          const scoped = tx as unknown as Database;
+          if (existingUser) {
+            await quarantineUnverifiedAccount(scoped, await lockStillUnverified(scoped, existingUser), meta.ip);
+          }
+          const [newUser] = (await scoped
+            .insert(users)
+            .values({
+              email: payload.email,
+              displayName: payload.name,
+              status: 'active',
+              emailVerifiedAt: new Date(),
+            })
+            .returning()) as [UserRow];
+          await scoped.insert(oauthAccounts).values({
+            userId: newUser.id,
+            provider: 'google',
+            providerUserId: payload.sub,
+          });
+          return newUser;
         });
-        return newUser;
-      });
+      } catch (err) {
+        if (err instanceof AccountChangedError && attempt === 0) {
+          return googleOAuth(db, idToken, meta, verify, guestToken, attempt + 1);
+        }
+        throw err;
+      }
+      user = replacement;
       created = true;
     }
 

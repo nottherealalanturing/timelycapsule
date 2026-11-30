@@ -8,7 +8,7 @@ import '../../env.js';
 import { createApp } from '../../app.js';
 import { db, pool } from '../../db/client.js';
 import { auditEvents, capsules, emailOtpCodes, oauthAccounts, pushTokens, sessions, users } from '../../db/schema/index.js';
-import { QUARANTINE_DOMAIN } from './quarantine.js';
+import { AccountChangedError, lockStillUnverified, QUARANTINE_DOMAIN } from './quarantine.js';
 import { googleOAuth } from './service.js';
 
 const app = createApp(db);
@@ -123,6 +123,55 @@ describe('Google sign-in onto an unverified password account', () => {
       googleOAuth(db, 'unused', meta, async () => ({ sub: randomUUID(), email, emailVerified: false, name: 'x' })),
     ).rejects.toMatchObject({ status: 401 });
     expect((await request(app).get('/v1/me').set(bearer(first.accessToken))).status).toBe(200);
+  });
+});
+
+describe('an account that changes while Google sign-in is in progress', () => {
+  it('is not suspended if its owner verified it in the meantime: it is linked instead', async () => {
+    const email = uniqueEmail();
+    const account = await squat(email);
+    const [stale] = await db.select().from(users).where(eq(users.id, account.id));
+    await db.update(users).set({ emailVerifiedAt: new Date(), status: 'active' }).where(eq(users.id, account.id));
+    await expect(db.transaction((tx) => lockStillUnverified(tx as unknown as typeof db, stale!))).rejects.toBeInstanceOf(AccountChangedError);
+
+    // The same moment, through the real flow: verification lands just after the account is read.
+    await db.update(users).set({ emailVerifiedAt: null, status: 'unverified' }).where(eq(users.id, account.id));
+    let raced = false;
+    const racing = new Proxy(db, {
+      get(target, property, receiver) {
+        if (property === 'transaction' && !raced) {
+          return async (...args: Parameters<typeof db.transaction>) => {
+            raced = true;
+            await target.update(users).set({ emailVerifiedAt: new Date(), status: 'active' }).where(eq(users.id, account.id));
+            return target.transaction(...args);
+          };
+        }
+        return Reflect.get(target, property, receiver);
+      },
+    });
+    const result = await googleOAuth(racing, 'unused', meta, asGoogle(email));
+    expect(raced).toBe(true);
+    expect(result.created).toBe(false);
+    expect(result.user.id).toBe(account.id);
+    const [after] = await db.select().from(users).where(eq(users.id, account.id));
+    expect(after!.status).toBe('active');
+    expect(after!.email).toBe(email);
+  });
+
+  it('gives one account when the owner signs in twice at the same moment', async () => {
+    const email = uniqueEmail();
+    await squat(email);
+    const sub = randomUUID();
+    const results = await Promise.allSettled([
+      googleOAuth(db, 'unused', meta, asGoogle(email, sub)),
+      googleOAuth(db, 'unused', meta, asGoogle(email, sub)),
+    ]);
+    const ok = results.filter((r) => r.status === 'fulfilled');
+    expect(ok.length).toBeGreaterThanOrEqual(1);
+    const rows = await db.select().from(users).where(eq(users.email, email));
+    expect(rows).toHaveLength(1);
+    userIds.push(rows[0]!.id);
+    for (const r of ok) expect(r.value.user.id).toBe(rows[0]!.id);
   });
 });
 
