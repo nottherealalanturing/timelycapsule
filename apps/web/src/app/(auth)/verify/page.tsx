@@ -4,13 +4,14 @@ import { Button, OtpInput } from '@tc/ui-web';
 import { useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import { ApiClientError, authApi } from '../../../lib/api-client';
+import { ServiceUnavailable } from '../../../components/ServiceUnavailable';
 import { useAuth } from '../../../lib/auth-context';
 
 const RESEND_COOLDOWN_SECONDS = 60;
 
 export default function VerifyEmailPage() {
   const router = useRouter();
-  const { user, loading, logout, setUser } = useAuth();
+  const { user, loading, unavailable, refreshUser, logout, setUser } = useAuth();
   const [code, setCode] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -53,6 +54,10 @@ export default function VerifyEmailPage() {
     if (cooldown > 0) return;
     await authApi.resendVerifyEmail();
     setCooldown(RESEND_COOLDOWN_SECONDS);
+  }
+
+  if (unavailable) {
+    return <ServiceUnavailable onRetry={() => void refreshUser()} />;
   }
 
   return (

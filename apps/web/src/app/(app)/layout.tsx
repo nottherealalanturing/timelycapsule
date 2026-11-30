@@ -6,6 +6,7 @@ import { usePathname, useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import { AppSidebar } from '../../components/AppSidebar';
 import { CommandPalette } from '../../components/CommandPalette';
+import { ServiceUnavailable } from '../../components/ServiceUnavailable';
 import { useAuth } from '../../lib/auth-context';
 
 /**
@@ -18,7 +19,7 @@ import { useAuth } from '../../lib/auth-context';
 export default function AppLayout({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const pathname = usePathname();
-  const { user, loading, logout } = useAuth();
+  const { user, loading, unavailable, refreshUser, logout } = useAuth();
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [navOpen, setNavOpen] = useState(false);
 
@@ -41,6 +42,10 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       router.replace('/verify');
     }
   }, [loading, user, router]);
+
+  if (unavailable) {
+    return <ServiceUnavailable onRetry={() => void refreshUser()} />;
+  }
 
   if (loading || !user || !user.emailVerifiedAt) {
     return null;

@@ -2,6 +2,7 @@
 
 import { useRouter } from 'next/navigation';
 import { useEffect } from 'react';
+import { ServiceUnavailable } from '../../components/ServiceUnavailable';
 import { useAuth } from '../../lib/auth-context';
 
 /**
@@ -12,7 +13,7 @@ import { useAuth } from '../../lib/auth-context';
  */
 export default function CapsuleLayout({ children }: { children: React.ReactNode }) {
   const router = useRouter();
-  const { user, loading } = useAuth();
+  const { user, loading, unavailable, refreshUser } = useAuth();
 
   useEffect(() => {
     if (!loading && !user) {
@@ -21,6 +22,10 @@ export default function CapsuleLayout({ children }: { children: React.ReactNode 
       router.replace('/verify');
     }
   }, [loading, user, router]);
+
+  if (unavailable) {
+    return <ServiceUnavailable onRetry={() => void refreshUser()} />;
+  }
 
   if (loading || !user || !user.emailVerifiedAt) {
     return null;

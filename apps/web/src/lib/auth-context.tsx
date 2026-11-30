@@ -13,6 +13,7 @@ import { createContext, useCallback, useContext, useEffect, useState, type React
 import { track } from './analytics';
 import { authApi } from './api-client';
 import { useMasterKey } from './master-key-context';
+import { loadSessionUser } from './session-user';
 import { clearTokens, getTokens, setTokens } from './token-store';
 
 const ME_QUERY_KEY = ['me'] as const;
@@ -20,6 +21,8 @@ const ME_QUERY_KEY = ['me'] as const;
 interface AuthContextValue {
   user: User | null;
   loading: boolean;
+  /** True while the server cannot be reached to load the account. `loading` stays true too, so no guard redirects. */
+  unavailable: boolean;
   /**
    * Resolves with the one-time formatted recovery kit — the caller MUST
    * show it to the user before navigating away (06 §A "mandatory nag").
@@ -75,18 +78,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
   const { setMasterKey, clearMasterKey, unlockWithPassword } = useMasterKey();
 
-  const { data: user = null, isLoading } = useQuery({
+  const { data, isLoading, isError } = useQuery({
     queryKey: ME_QUERY_KEY,
-    queryFn: async () => {
-      try {
-        const { user: me } = await authApi.getMe();
-        return me;
-      } catch {
-        clearTokens();
-        return null;
-      }
-    },
+    queryFn: () => loadSessionUser<User>(authApi.getMe),
     enabled: hasTokens === true,
+    // While the server cannot be reached, keep asking.
+    refetchInterval: (query) => (query.state.status === 'error' ? 5_000 : false),
     // No initialData: `hasTokens` now always starts false (see above) and
     // flips true post-mount, so seeding `null` here as "initial" data would
     // mark the query fresh (staleTime below) before `hasTokens` ever flips —
@@ -98,6 +95,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     staleTime: 60_000,
     retry: false,
   });
+  const user = data ?? null;
+  // Signed in as far as anyone knows, but the account could not be loaded.
+  const unavailable = hasTokens === true && isError && data === undefined;
 
   const setUser = useCallback(
     (nextUser: User | null) => {
@@ -176,7 +176,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   return (
     <AuthContext.Provider
-      value={{ user, loading: hasTokens === null || (hasTokens && isLoading), signup, login, googleOAuth, logout, refreshUser, setUser }}
+      value={{ user, unavailable, loading: hasTokens === null || (hasTokens && isLoading) || unavailable, signup, login, googleOAuth, logout, refreshUser, setUser }}
     >
       {children}
     </AuthContext.Provider>
