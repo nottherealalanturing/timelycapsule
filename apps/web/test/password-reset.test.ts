@@ -17,6 +17,12 @@ import {
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { PasswordResetError, resetWithoutRecoveryCode, resetWithRecoveryCode, type PasswordResetApi } from '../src/lib/password-reset';
 
+// Nearly all the time here is real Argon2id with production parameters (64 MiB,
+// 3 passes; up to 7 derivations in one test). Memory-hard hashing slows sharply
+// when other packages' tests share the machine: on a CI runner the first test
+// needed about 7 s, over Vitest's 5 s default. This file only.
+vi.setConfig({ testTimeout: 30_000 });
+
 const OLD = 'old-password-for-tests';
 const NEW = 'new-password-for-tests';
 const LETTER = 'written before the reset';
