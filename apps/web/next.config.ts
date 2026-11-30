@@ -1,4 +1,6 @@
 import type { NextConfig } from "next";
+import { PHASE_PRODUCTION_BUILD } from "next/constants";
+import { assertBuildEnv, connectSources } from "./build-config";
 
 /**
  * Security headers (T-22 hardening pass). Next's own `headers()` — no new
@@ -18,8 +20,9 @@ import type { NextConfig } from "next";
  *   `URL.createObjectURL()`, never fetched directly into an `<img>`.
  * - `script-src`/`frame-src` allow `accounts.google.com` —
  *   `GoogleSignInButton.tsx` injects Google's own script tag and iframe.
- * - `connect-src` allows Sentry/PostHog ingest and both real API origins
- *   (`apps/web/.env.example`'s `NEXT_PUBLIC_API_URL`, dev and production).
+ * - `connect-src` allows Sentry/PostHog ingest and the one API origin this
+ *   build talks to (see `build-config.ts`); localhost appears only in
+ *   development and `TC_BUILD_TARGET=local` builds.
  * - `script-src`/`style-src` keep `'unsafe-inline'` — this Next 16/Turbopack
  *   app's RSC streaming relies on inline hydration scripts, and removing it
  *   would need a nonce-per-request wired through middleware, which is a
@@ -52,18 +55,7 @@ const CSP = [
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: blob: https://usercontent.timelycapsule.com https://*.r2.cloudflarestorage.com",
   "media-src 'self' blob: https://usercontent.timelycapsule.com https://*.r2.cloudflarestorage.com",
-  [
-    "connect-src 'self'",
-    "http://localhost:4001",
-    "https://api.timelycapsule.com",
-    "https://usercontent.timelycapsule.com",
-    "https://*.r2.cloudflarestorage.com",
-    "https://accounts.google.com",
-    "https://us.i.posthog.com",
-    "https://*.ingest.sentry.io",
-    "https://*.ingest.us.sentry.io",
-    "https://*.ingest.de.sentry.io",
-  ].join(' '),
+  ['connect-src', ...connectSources(process.env)].join(' '),
   "frame-src https://accounts.google.com",
   "object-src 'none'",
   "base-uri 'self'",
@@ -87,4 +79,10 @@ const nextConfig: NextConfig = {
   },
 };
 
-export default nextConfig;
+export default function config(phase: string): NextConfig {
+  // Only a real build is gated: `next dev`, `next start` and lint are not.
+  if (phase === PHASE_PRODUCTION_BUILD) {
+    assertBuildEnv(process.env);
+  }
+  return nextConfig;
+}
