@@ -5,6 +5,7 @@ import { oauthAccounts, users } from '../../db/schema/index.js';
 import { ApiError } from '../../lib/errors.js';
 import { sendNewDeviceAlert } from '../email/index.js';
 import { claimGhostRecipients } from './ghost-claim.js';
+import { AccountChangedError, lockStillUnverified, quarantineUnverifiedAccount } from './quarantine.js';
 import { claimGuestSession } from '../guest/index.js';
 import { verifyGoogleIdToken, type GoogleIdTokenPayload } from './google.js';
 import {
@@ -129,6 +130,7 @@ export async function googleOAuth(
   meta: DeviceMeta,
   verify: (token: string) => Promise<GoogleIdTokenPayload> = verifyGoogleIdToken,
   guestToken?: string,
+  attempt = 0,
 ): Promise<{ created: boolean } & AuthResponse> {
   const payload = await verify(idToken);
   if (!payload.emailVerified) {
@@ -155,35 +157,51 @@ export async function googleOAuth(
   } else {
     const [existingUser] = await db.select().from(users).where(eq(users.email, payload.email)).limit(1);
 
-    if (existingUser) {
+    // Linking by email is safe only when the account already proved it owns
+    // the address. Otherwise anyone could register a victim's address first
+    // and keep their password once the victim arrives through Google.
+    if (existingUser?.emailVerifiedAt) {
       await db.insert(oauthAccounts).values({
         userId: existingUser.id,
         provider: 'google',
         providerUserId: payload.sub,
       });
-      user = existingUser.emailVerifiedAt
-        ? existingUser
-        : ((await db
-            .update(users)
-            .set({ emailVerifiedAt: new Date(), status: 'active' })
-            .where(eq(users.id, existingUser.id))
-            .returning()) as [UserRow])[0];
+      user = existingUser;
     } else {
-      const [newUser] = (await db
-        .insert(users)
-        .values({
-          email: payload.email,
-          displayName: payload.name,
-          status: 'active',
-          emailVerifiedAt: new Date(),
-        })
-        .returning()) as [UserRow];
-      await db.insert(oauthAccounts).values({
-        userId: newUser.id,
-        provider: 'google',
-        providerUserId: payload.sub,
-      });
-      user = newUser;
+      if (existingUser && (existingUser.status === 'suspended' || existingUser.status === 'deleted')) {
+        // Never a way around a suspension: refused, and left exactly as it is.
+        throw ApiError.forbidden('Account is not active');
+      }
+      let replacement: UserRow;
+      try {
+        replacement = await db.transaction(async (tx) => {
+          const scoped = tx as unknown as Database;
+          if (existingUser) {
+            await quarantineUnverifiedAccount(scoped, await lockStillUnverified(scoped, existingUser), meta.ip);
+          }
+          const [newUser] = (await scoped
+            .insert(users)
+            .values({
+              email: payload.email,
+              displayName: payload.name,
+              status: 'active',
+              emailVerifiedAt: new Date(),
+            })
+            .returning()) as [UserRow];
+          await scoped.insert(oauthAccounts).values({
+            userId: newUser.id,
+            provider: 'google',
+            providerUserId: payload.sub,
+          });
+          return newUser;
+        });
+      } catch (err) {
+        if (err instanceof AccountChangedError && attempt === 0) {
+          return googleOAuth(db, idToken, meta, verify, guestToken, attempt + 1);
+        }
+        throw err;
+      }
+      user = replacement;
       created = true;
     }
 
@@ -335,11 +353,11 @@ export async function changePassword(
 }
 
 /**
- * Sets a first encryption password for an OAuth-only account — the account
- * has no passwordHash/masterKeyWrap yet (Google signup never generates one,
+ * Creates the first encryption key for an account that has none, usually an
+ * OAuth-only account — it has no passwordHash/masterKeyWrap yet (Google signup never generates one,
  * since there's no password to derive it from), so unlike changePassword
  * there's no existing password to verify and no old key to re-wrap from.
- * Rejects if a password is already set — that account must use
+ * Rejects if the account already has a key — that account must use
  * changePassword or forgot/reset instead.
  */
 export async function setInitialPassword(
@@ -351,8 +369,14 @@ export async function setInitialPassword(
   if (!user) {
     throw ApiError.notFound('User not found');
   }
-  if (user.passwordHash) {
+  // An existing key is never replaced: that would strand everything wrapped under it.
+  if (user.masterKeyWrap || user.recoveryKeyWrap) {
     throw ApiError.passwordAlreadySet();
+  }
+  // No key but already a password (a reset on an account that never had a
+  // key): allow creating the key only to someone who knows that password.
+  if (user.passwordHash && !(await verifyPassword(user.passwordHash, input.newPassword))) {
+    throw ApiError.invalidCredentials();
   }
 
   const passwordHash = await hashPassword(input.newPassword);

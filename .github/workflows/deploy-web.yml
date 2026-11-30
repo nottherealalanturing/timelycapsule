@@ -37,13 +37,17 @@ jobs:
       - name: Build OpenNext bundle
         working-directory: apps/web
         env:
-          NEXT_PUBLIC_API_URL: ${{ vars.NEXT_PUBLIC_API_URL }}
-          NEXT_PUBLIC_GOOGLE_OAUTH_WEB_CLIENT_ID: ${{ vars.NEXT_PUBLIC_GOOGLE_OAUTH_WEB_CLIENT_ID }}
+          # API, site and Google values come from the committed apps/web/.env.production.
+          # (An unset `vars.*` would arrive as an empty string and override it.)
+          TC_TELEMETRY: ${{ vars.TC_TELEMETRY }}
           NEXT_PUBLIC_POSTHOG_KEY: ${{ vars.NEXT_PUBLIC_POSTHOG_KEY }}
           NEXT_PUBLIC_POSTHOG_HOST: ${{ vars.NEXT_PUBLIC_POSTHOG_HOST }}
           NEXT_PUBLIC_SENTRY_DSN: ${{ vars.NEXT_PUBLIC_SENTRY_DSN }}
-          NEXT_PUBLIC_SITE_URL: ${{ vars.NEXT_PUBLIC_SITE_URL }}
         run: npx opennextjs-cloudflare build
+
+      - name: Check the bundle is a production build
+        working-directory: apps/web
+        run: node scripts/assert-production-build.mjs
 
       - name: Deploy to Cloudflare Workers
         uses: cloudflare/wrangler-action@v3

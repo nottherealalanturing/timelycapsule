@@ -1,4 +1,6 @@
 import posthog from 'posthog-js';
+import { posthogOptions, purgeStoredSecrets } from './telemetry/posthog-options';
+import { isOnSensitivePage, isSensitiveLocation, templatePath } from './telemetry/scrub';
 
 /**
  * The plan's hard privacy rule (03-ARCHITECTURE §19, "content-blind"): event
@@ -17,34 +19,33 @@ export type AnalyticsEvent =
   | 'schedule_set'
   | 'capsule_sealed';
 
+let started = false;
+
 export function initAnalytics(): void {
   if (typeof window === 'undefined') return;
   const key = process.env.NEXT_PUBLIC_POSTHOG_KEY;
-  if (!key) return;
+  try {
+    purgeStoredSecrets(window.localStorage);
+  } catch {
+    // storage unavailable (private mode) — nothing persisted to purge
+  }
+  // Never started on a page that holds a secret in its address, and stays off
+  // for the rest of that page load.
+  if (!key || isOnSensitivePage()) return;
 
-  posthog.init(key, {
-    api_host: process.env.NEXT_PUBLIC_POSTHOG_HOST || 'https://us.i.posthog.com',
-    // Cookie-less per the T-20 ticket text: no cross-site cookie, no
-    // consent banner needed since nothing personally-identifying is set.
-    persistence: 'localStorage',
-    // Pageviews are sent manually (see capturePageview, wired from
-    // instrumentation-client.ts's onRouterTransitionStart) instead of
-    // PostHog's own history-API patching, to avoid double-counting.
-    capture_pageview: false,
-    // Autocapture reads DOM text/attribute values, which is exactly the
-    // kind of accidental content leak the content-blind rule exists to
-    // prevent (e.g. a button whose visible text happens to be user content).
-    autocapture: false,
-    capture_pageleave: false,
-  });
+  posthog.init(key, posthogOptions(process.env.NEXT_PUBLIC_POSTHOG_HOST || 'https://us.i.posthog.com'));
+  started = true;
 }
 
 export function capturePageview(url: string): void {
-  if (typeof window === 'undefined' || !process.env.NEXT_PUBLIC_POSTHOG_KEY) return;
-  posthog.capture('$pageview', { $current_url: url });
+  if (!started) return;
+  // The router hands over the destination, which can be a capsule link.
+  const destination = new URL(url, window.location.origin);
+  if (isSensitiveLocation(destination)) return;
+  posthog.capture('$pageview', { $current_url: templatePath(destination.pathname) });
 }
 
 export function track(event: AnalyticsEvent, props?: EventProps): void {
-  if (typeof window === 'undefined' || !process.env.NEXT_PUBLIC_POSTHOG_KEY) return;
+  if (!started) return;
   posthog.capture(event, props);
 }

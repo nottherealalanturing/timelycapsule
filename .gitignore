@@ -25,6 +25,7 @@ build/
 .env.*.local
 .env.production
 !.env.production.example
+!apps/web/.env.production
 
 # Design-review capture scratch (regenerate with design/.shoot.mjs)
 design/shots/

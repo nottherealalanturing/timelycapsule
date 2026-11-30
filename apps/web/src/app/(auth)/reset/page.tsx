@@ -1,18 +1,16 @@
 'use client';
 
 import { Button, Input } from '@tc/ui-web';
-import { useRouter, useSearchParams } from 'next/navigation';
+import { useSearchParams } from 'next/navigation';
 import { Suspense, useState, type FormEvent } from 'react';
 import { authApi } from '../../../lib/api-client';
+import { ResetWithToken } from './ResetWithToken';
 
 function ResetForm() {
-  const router = useRouter();
   const token = useSearchParams().get('token');
   const [email, setEmail] = useState('');
-  const [newPassword, setNewPassword] = useState('');
   const [sent, setSent] = useState(false);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
 
   async function handleForgot(e: FormEvent) {
     e.preventDefault();
@@ -26,44 +24,8 @@ function ResetForm() {
     }
   }
 
-  async function handleReset(e: FormEvent) {
-    e.preventDefault();
-    setError(null);
-    setLoading(true);
-    try {
-      await authApi.resetPassword({ token: token!, newPassword });
-      router.push('/login');
-    } catch {
-      setError('This reset link is invalid or has expired.');
-    } finally {
-      setLoading(false);
-    }
-  }
-
   if (token) {
-    return (
-      <div className="flex flex-col gap-6">
-        <h1 className="text-[length:var(--text-title)] leading-[var(--lh-heading)] text-foreground">Set a new password</h1>
-        <form onSubmit={handleReset} className="flex flex-col gap-4" noValidate>
-          <Input
-            label="New password"
-            type="password"
-            autoComplete="new-password"
-            required
-            value={newPassword}
-            onChange={(e) => setNewPassword(e.target.value)}
-          />
-          {error ? (
-            <p role="alert" className="text-[length:var(--text-body-s)] text-[var(--color-danger)]">
-              {error}
-            </p>
-          ) : null}
-          <Button type="submit" fullWidth loading={loading}>
-            Reset password
-          </Button>
-        </form>
-      </div>
-    );
+    return <ResetWithToken token={token} />;
   }
 
   if (sent) {

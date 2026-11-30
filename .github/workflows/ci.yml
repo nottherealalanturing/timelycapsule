@@ -57,3 +57,6 @@ jobs:
 
       - name: Build
         run: pnpm build
+        env:
+          # The website build requires an explicit telemetry decision (apps/web/BUILD.md).
+          TC_TELEMETRY: 'off'

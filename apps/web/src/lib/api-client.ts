@@ -68,11 +68,12 @@ import {
   ReceivedListResponseSchema,
   RecipientResponseSchema,
   RecipientsListResponseSchema,
-  RefreshResponseSchema,
   RemindRequestSchema,
   ReorderCollectionItemsRequestSchema,
   ReportRequestSchema,
   RequestIdentityCodeResponseSchema,
+  RecoveryKeyRequestSchema,
+  RecoveryKeyResponseSchema,
   ResetPasswordRequestSchema,
   RevealResponseSchema,
   SearchResponseSchema,
@@ -132,7 +133,8 @@ import {
   type VerifyEmailRequest,
 } from '@tc/contracts';
 import { z } from 'zod';
-import { clearTokens, getTokens, setTokens } from './token-store';
+import { refreshSession } from './session-refresh';
+import { getTokens } from './token-store';
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:4001/v1';
 
@@ -145,41 +147,6 @@ export class ApiClientError extends Error {
     super(message);
     this.name = 'ApiClientError';
   }
-}
-
-// A refresh already in flight is shared by concurrent 401s instead of each
-// firing its own — avoids racing the rotating-refresh-token endpoint (T-04
-// revokes the whole session on reuse of an already-rotated-out token).
-let refreshInFlight: Promise<boolean> | null = null;
-
-async function tryRefresh(): Promise<boolean> {
-  const tokens = getTokens();
-  if (!tokens) return false;
-
-  if (!refreshInFlight) {
-    refreshInFlight = (async () => {
-      try {
-        const res = await fetch(`${API_URL}/auth/refresh`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ refreshToken: tokens.refreshToken }),
-        });
-        if (!res.ok) {
-          clearTokens();
-          return false;
-        }
-        const body = RefreshResponseSchema.parse(await res.json());
-        setTokens(body.tokens);
-        return true;
-      } catch {
-        clearTokens();
-        return false;
-      } finally {
-        refreshInFlight = null;
-      }
-    })();
-  }
-  return refreshInFlight;
 }
 
 interface RequestOptions {
@@ -210,9 +177,13 @@ async function request<T>(path: string, schema: z.ZodType<T>, options: RequestOp
   });
 
   if (res.status === 401 && auth && !_retried) {
-    const refreshed = await tryRefresh();
-    if (refreshed) {
+    const outcome = await refreshSession(API_URL);
+    if (outcome === 'refreshed') {
       return request(path, schema, { ...options, _retried: true });
+    }
+    if (outcome === 'unavailable') {
+      // Not a 401: the session was never judged, so nothing may sign the user out.
+      throw new ApiClientError('service_unavailable', 'We can’t reach the server right now. Please try again.', 503);
     }
   }
 
@@ -270,6 +241,13 @@ export const authApi = {
     request('/auth/password/forgot', z.unknown(), {
       method: 'POST',
       body: ForgotPasswordRequestSchema.parse(input),
+    }),
+
+  /** Step 1 of a reset that keeps capsules openable: returns only the recovery-code wrap. Does not consume the token. */
+  getResetRecoveryKey: (token: string) =>
+    request('/auth/password/reset/recovery-key', RecoveryKeyResponseSchema, {
+      method: 'POST',
+      body: RecoveryKeyRequestSchema.parse({ token }),
     }),
 
   resetPassword: (input: ResetPasswordRequest) =>
