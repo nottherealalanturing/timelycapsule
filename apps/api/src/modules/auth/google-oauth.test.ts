@@ -86,11 +86,11 @@ describe('Google OAuth (T-05)', () => {
     expect(second.user.id).toBe(first.user.id);
   });
 
-  it('auto-links to an existing password account on verified-email match', async () => {
+  it('auto-links to an existing password account that already verified that email', async () => {
     const email = uniqueEmail();
     const [existingUser] = await db
       .insert(users)
-      .values({ email, displayName: 'Existing Password User', passwordHash: 'irrelevant-hash', status: 'unverified' })
+      .values({ email, displayName: 'Existing Password User', passwordHash: 'irrelevant-hash', status: 'active', emailVerifiedAt: new Date() })
       .returning();
     createdUserIds.push(existingUser!.id);
 
@@ -101,10 +101,11 @@ describe('Google OAuth (T-05)', () => {
     expect(result.created).toBe(false);
     expect(result.user.id).toBe(existingUser!.id);
     expect(result.user.status).toBe('active');
-    expect(result.user.emailVerifiedAt).not.toBeNull();
 
     const [link] = await db.select().from(oauthAccounts).where(eq(oauthAccounts.providerUserId, sub));
     expect(link?.userId).toBe(existingUser!.id);
+    const [after] = await db.select().from(users).where(eq(users.id, existingUser!.id));
+    expect(after?.passwordHash).toBe('irrelevant-hash');
   });
 
   it('rejects an idToken whose email Google has not verified', async () => {

@@ -49,6 +49,8 @@ export function corsOptions(env: NodeJS.ProcessEnv = process.env): cors.CorsOpti
 
 export function createApp(db: Database): express.Express {
   const app = express();
+  // requireAuth() reads this to check that a token's session is still active.
+  app.locals.db = db;
 
   // Behind Caddy (and Cloudflare in front of it) the socket peer is the proxy,
   // so `req.ip` (rate-limit keys, session/audit ip) is only meaningful when

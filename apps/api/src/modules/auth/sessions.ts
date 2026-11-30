@@ -55,6 +55,20 @@ export async function createSession(
 }
 
 /**
+ * Whether the session behind an access token is still good. Access tokens are
+ * signed and short-lived, but revocation (logout, password reset, a revoked
+ * device, a quarantined account) must take effect at once, not when they expire.
+ */
+export async function isSessionActive(db: Database, userId: string, sessionId: string): Promise<boolean> {
+  const [row] = await db
+    .select({ id: sessions.id })
+    .from(sessions)
+    .where(and(eq(sessions.id, sessionId), eq(sessions.userId, userId), isNull(sessions.revokedAt), gt(sessions.expiresAt, new Date())))
+    .limit(1);
+  return Boolean(row);
+}
+
+/**
  * Rotates a refresh token. If the presented token matches the session's
  * *previous* hash (i.e. it was already rotated out once before), that's a
  * replay/theft signal — the whole session is revoked immediately rather
