@@ -36,6 +36,12 @@ run no code of ours, so the free plan's per-request Worker CPU limit does not ap
 - A new dynamic route needs rules in `public/_redirects` (page, `.txt`, `/*`). Cloudflare
   applies rules even when a file exists, so a static sibling (like `/capsule/new`) needs its
   own rules first. `check-static-routing.mjs` catches mistakes.
+- **Trailing slashes** redirect with 308 to the address without one. These rules must stay above
+  every rewrite, or `/c/<token>/` loses its token. They cover four path segments; add a rule for
+  anything deeper.
+- **Preview image:** the recipient preview image also answers at its earlier address. If its
+  generated name changes, the build stops until the rule in `public/_redirects` is updated.
+- `test/static-routing.test.ts` runs these rules in Cloudflare's local asset router.
 - Security headers live in `security-headers.ts`; the build writes them to `out/_headers`.
 
 ## Local production build (testing only)

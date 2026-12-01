@@ -66,7 +66,7 @@ const walk = (dir) => {
 walk(OUT);
 let served = 0;
 for (const file of files) {
-  if (file === '_headers' || file === '_redirects' || file === '404.html' || file === 'settings.html') continue;
+  if (file === '_headers' || file === '_redirects' || file === '404.html') continue;
   let path = '/' + file;
   if (file === 'index.html') path = '/';
   else if (file.endsWith('.html')) path = '/' + file.slice(0, -5);
@@ -111,10 +111,36 @@ for (const path of ['/no-such-page', '/c', '/c/a/b', '/capsule', '/capsule/a/b',
   else if (hash(res.body) !== hash(read('404.html'))) failures.push(`${path}: not the 404 page`);
   checkHeaders(path, res);
 }
-const settings = await get('/settings');
-if (settings.status !== 307 || settings.headers.get('location') !== '/settings/account') failures.push(`/settings: ${settings.status} ${settings.headers.get('location')}`);
 
-console.log(`${requests} requests: ${served} built files, ${dynamicCases} dynamic URL cases`);
+// 4. Every page address with a trailing slash redirects (308) to the address without it.
+async function expectRedirect(path, location) {
+  const res = await get(path);
+  if (res.status !== 308 || res.headers.get('location') !== location) {
+    failures.push(`${path}: expected 308 to ${location}, got ${res.status} to ${res.headers.get('location')}`);
+  }
+  checkHeaders(path, res);
+}
+const pagePaths = files
+  .filter((f) => f.endsWith('.html') && f !== 'index.html' && f !== '404.html' && !f.split('/').includes('_') && !f.endsWith('_.html'))
+  .map((f) => '/' + f.slice(0, -5));
+let slashCases = 0;
+for (const path of [...pagePaths, ...dynamic.flatMap(({ url }) => values.map(url))]) {
+  await expectRedirect(`${path}/`, path);
+  await expectRedirect(`${path}/?a=1&b=two%20words`, `${path}?a=1&b=two%20words`);
+  slashCases += 1;
+}
+
+// 5. The preview image's earlier address returns the image recipient pages advertise.
+const advertised = new URL(read('c/_.html').toString().match(/property="og:image" content="([^"]+)"/)[1]).pathname;
+for (const token of ['-', ...values]) {
+  for (const query of ['', '?opengraph-image.0000.png']) {
+    const path = `/c/${token}/opengraph-image-tvlhpa.png${query}`;
+    const res = await expectFile(path, advertised.slice(1));
+    if (res.headers.get('content-type') !== 'image/png') failures.push(`${path}: content-type ${res.headers.get('content-type')}`);
+  }
+}
+
+console.log(`${requests} requests: ${served} built files, ${dynamicCases} dynamic URL cases, ${slashCases} trailing-slash addresses`);
 for (const f of failures.slice(0, 30)) console.log('FAIL', f);
 console.log(failures.length ? `RESULT: FAIL (${failures.length})` : 'RESULT: PASS');
 process.exit(failures.length ? 1 : 0);

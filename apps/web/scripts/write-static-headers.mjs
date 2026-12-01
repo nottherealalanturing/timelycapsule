@@ -4,7 +4,9 @@
 //    files the build used.
 //  - Remove pages that answer "not found" in production. An export saves them as
 //    ordinary files, which would be served with status 200.
-import { mkdirSync, readFileSync, writeFileSync, rmSync, mkdtempSync } from 'node:fs';
+//  - Check that the earlier address of the recipient preview image still leads to
+//    the image recipient pages advertise.
+import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync, mkdtempSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -12,6 +14,17 @@ import { pathToFileURL } from 'node:url';
 
 for (const path of ['out/specimen.html', 'out/specimen.txt', 'out/specimen']) {
   rmSync(path, { recursive: true, force: true });
+}
+
+const previewRule = readFileSync('out/_redirects', 'utf8').match(/^\/c\/:token\/opengraph-image-\S+ (\S+) 200$/m);
+const advertised = readFileSync('out/c/_.html', 'utf8').match(/property="og:image" content="([^"]+)"/);
+if (!previewRule || !advertised || new URL(advertised[1]).pathname !== previewRule[1] || !existsSync(`out${previewRule[1]}`)) {
+  console.error(
+    `The earlier preview image address no longer leads to the image recipient pages advertise ` +
+      `(rule: ${previewRule?.[1] ?? 'missing'}, pages: ${advertised ? new URL(advertised[1]).pathname : 'none'}). ` +
+      `Update public/_redirects.`,
+  );
+  process.exit(1);
 }
 
 const require = createRequire(import.meta.url);
