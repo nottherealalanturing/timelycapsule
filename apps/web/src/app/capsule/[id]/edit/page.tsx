@@ -1,34 +1,12 @@
-'use client';
+import { SHELL_PARAM } from '../../../../lib/static-shell';
+import Screen from './EditCapsuleScreen';
 
-import { useSearchParams } from 'next/navigation';
-import { Suspense, use } from 'react';
-import { MasterKeyGate } from '../../../../components/MasterKeyGate';
-import { Composer } from '../../../../components/composer/Composer';
-
-/**
- * Reads the optional `recipientEmail`/`recipientPhone`/`recipientName`
- * query params set by /people's "Start a capsule" birthday CTA (T-16).
- * `useSearchParams` needs its own Suspense boundary for static export
- * prerendering (same requirement hit in T-15b's signup page).
- */
-function EditCapsuleInner({ id }: { id: string }) {
-  const searchParams = useSearchParams();
-  const email = searchParams.get('recipientEmail') ?? undefined;
-  const phone = searchParams.get('recipientPhone') ?? undefined;
-  const displayName = searchParams.get('recipientName') ?? undefined;
-  const initialRecipient = email || phone ? { email, phone, displayName } : undefined;
-
-  return <Composer capsuleId={id} initialRecipient={initialRecipient} />;
+// Static export: one shell is prebuilt and served for every URL of this route.
+// The real value is read from the browser's address (lib/static-shell.ts).
+export function generateStaticParams() {
+  return [{ id: SHELL_PARAM }];
 }
 
-export default function EditCapsulePage({ params }: { params: Promise<{ id: string }> }) {
-  const { id } = use(params);
-
-  return (
-    <MasterKeyGate>
-      <Suspense fallback={null}>
-        <EditCapsuleInner id={id} />
-      </Suspense>
-    </MasterKeyGate>
-  );
+export default function Page() {
+  return <Screen />;
 }

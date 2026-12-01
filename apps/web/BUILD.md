@@ -1,7 +1,7 @@
 # Building the website
 
-`NEXT_PUBLIC_*` values are compiled into the JavaScript. The Worker has no runtime
-variables, so the values present **at build time** are the website's configuration.
+`NEXT_PUBLIC_*` values are compiled into the JavaScript. The site is static files with no
+runtime variables, so the values present **at build time** are the website's configuration.
 `next build` refuses to run if they are missing or unsafe (`build-config.ts`).
 
 | Variable | Required | Value | Where it comes from |
@@ -18,12 +18,25 @@ The production build needs **no secrets**. Deploying needs a Cloudflare API toke
 account ID, which are not build variables.
 
 ## Production
-    TC_TELEMETRY=off pnpm --filter @tc/web run build:cf
-    node apps/web/scripts/assert-production-build.mjs apps/web/.open-next/assets
-    pnpm --filter @tc/web run deploy:cf      # runs the same check first
+    TC_TELEMETRY=off pnpm --filter @tc/web run build        # static export in apps/web/out, plus out/_headers
+    pnpm --filter @tc/web run preview:cf                    # Cloudflare's asset router, locally
+    node apps/web/scripts/check-static-routing.mjs http://localhost:8787   # run from apps/web
+    pnpm --filter @tc/web run deploy:cf                     # runs scripts/assert-production-build.mjs first
 
 Make sure no `.env.local` or `.env.production.local` exists in `apps/web`: both override
 `.env.production` (the build refuses, but it is clearer not to have them).
+
+## Hosting: static files only (no Worker script)
+The site must stay on Cloudflare's free plan. `wrangler.jsonc` has no `main`, so page requests
+run no code of ours, so the free plan's per-request Worker CPU limit does not apply to them.
+- Do not add `main`, server components that read the request, route handlers, middleware,
+  server actions or `next/headers`.
+- **Dynamic routes** prebuild one shell with the placeholder `_` (`lib/static-shell.ts`).
+  Read the real value with `useRouteParam()`; `useParams()` returns `_` on a direct load.
+- A new dynamic route needs rules in `public/_redirects` (page, `.txt`, `/*`). Cloudflare
+  applies rules even when a file exists, so a static sibling (like `/capsule/new`) needs its
+  own rules first. `check-static-routing.mjs` catches mistakes.
+- Security headers live in `security-headers.ts`; the build writes them to `out/_headers`.
 
 ## Local production build (testing only)
     TC_BUILD_TARGET=local NEXT_PUBLIC_API_URL=http://localhost:4001/v1 pnpm --filter @tc/web run build

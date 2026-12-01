@@ -3528,6 +3528,13 @@ Recorded because M4's snapshot and M5's allowances both depend on it: Guest = 5 
 - **`requireAuth` checks that the session is still active**, so revocation reaches access tokens immediately (one indexed query per authenticated request).
 - **Website production builds are gated** (`apps/web/build-config.ts`, `apps/web/BUILD.md`); public values are committed in `apps/web/.env.production`; telemetry must be stated as `TC_TELEMETRY=on|off`.
 
+### Static-asset web hosting (2026-12-01, not deployed)
+
+- **Why:** hosting must stay $0/month, and the free plan limits Worker CPU time per request. Static pages need no Worker.
+- **Decision (pending owner review):** `output: 'export'` served as Cloudflare static assets with no Worker script. Dynamic routes use one `_` shell each, rewritten by `public/_redirects`; pages read IDs with `useRouteParam()` because `useParams()` returns the placeholder. Headers move to `security-headers.ts` → `out/_headers`.
+- **Not yet verified:** delivery by Cloudflare's live edge.
+- **Cleanup left:** `open-next.config.ts` and the `@opennextjs/cloudflare` dependency are no longer used.
+
 ## Environment setup checklist (from 05 §env master list — tick as configured)
 - [x] Local: Node 20+ (v24 installed, .nvmrc pins 20 for consistency), pnpm 9, Docker
 - [x] GitHub repo created — github.com/nottherealalanturing/timelycapsule (old legacy content wiped per founder decision, main branch clean)

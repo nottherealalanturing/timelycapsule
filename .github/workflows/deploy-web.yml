@@ -1,7 +1,7 @@
 name: Deploy Web
 
 # Same "only after CI passes on main" gate as .github/workflows/deploy.yml,
-# just deploying apps/web to Cloudflare Workers (via the OpenNext adapter)
+# just deploying apps/web to Cloudflare as static assets (no Worker script)
 # instead of the API to the VM.
 # Production web deploy is MANUAL (Run workflow) while the API moves to Oracle: a merge to main must not publish the site by itself.
 on:
@@ -34,7 +34,7 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Build OpenNext bundle
+      - name: Build the static website
         working-directory: apps/web
         env:
           # API, site and Google values come from the committed apps/web/.env.production.
@@ -43,13 +43,13 @@ jobs:
           NEXT_PUBLIC_POSTHOG_KEY: ${{ vars.NEXT_PUBLIC_POSTHOG_KEY }}
           NEXT_PUBLIC_POSTHOG_HOST: ${{ vars.NEXT_PUBLIC_POSTHOG_HOST }}
           NEXT_PUBLIC_SENTRY_DSN: ${{ vars.NEXT_PUBLIC_SENTRY_DSN }}
-        run: npx opennextjs-cloudflare build
+        run: pnpm run build
 
       - name: Check the bundle is a production build
         working-directory: apps/web
         run: node scripts/assert-production-build.mjs
 
-      - name: Deploy to Cloudflare Workers
+      - name: Deploy static assets to Cloudflare
         uses: cloudflare/wrangler-action@v3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}

@@ -17,6 +17,7 @@ build/
 
 # Cloudflare (T-20)
 .open-next/
+out/
 .wrangler/
 
 # Env

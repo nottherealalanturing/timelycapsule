@@ -11,6 +11,9 @@ import type { MetadataRoute } from 'next';
  * app before first contentful paint and in the task switcher — it should
  * match what appears, not the dark register.
  */
+// Written to a file at build time (static export).
+export const dynamic = 'force-static';
+
 export default function manifest(): MetadataRoute.Manifest {
   return {
     name: 'TimelyCapsule',

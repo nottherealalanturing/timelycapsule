@@ -1,11 +1,11 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "timelycapsule-web",
-  "main": ".open-next/worker.js",
+  // Static assets only: there is no `main`, so no Worker script exists to be invoked.
   "compatibility_date": "2024-09-23",
-  "compatibility_flags": ["nodejs_compat"],
   "assets": {
-    "directory": ".open-next/assets",
-    "binding": "ASSETS"
+    "directory": "./out",
+    "html_handling": "auto-trailing-slash",
+    "not_found_handling": "404-page"
   }
 }

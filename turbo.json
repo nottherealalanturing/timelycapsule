@@ -8,7 +8,7 @@
     },
     "build": {
       "dependsOn": ["^build"],
-      "outputs": ["dist/**", ".next/**", "!.next/cache/**"],
+      "outputs": ["dist/**", ".next/**", "out/**", "!.next/cache/**"],
       "env": ["NEXT_PUBLIC_*", "TC_BUILD_TARGET", "TC_TELEMETRY"]
     },
     "lint": {
