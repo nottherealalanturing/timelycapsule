@@ -1,11 +1,18 @@
 #!/usr/bin/env node
-// After `next build`: write Cloudflare's `_headers` into the static export,
-// from the same source and the same environment files the build used.
+// After `next build`: finish the static export.
+//  - Write Cloudflare's `_headers`, from the same source and the same environment
+//    files the build used.
+//  - Remove pages that answer "not found" in production. An export saves them as
+//    ordinary files, which would be served with status 200.
 import { mkdirSync, readFileSync, writeFileSync, rmSync, mkdtempSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+
+for (const path of ['out/specimen.html', 'out/specimen.txt', 'out/specimen']) {
+  rmSync(path, { recursive: true, force: true });
+}
 
 const require = createRequire(import.meta.url);
 const ts = require('typescript');
