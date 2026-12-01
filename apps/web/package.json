@@ -4,14 +4,15 @@
   "private": true,
   "scripts": {
     "dev": "next dev -p ${PORT:-3001}",
-    "build": "next build",
+    "build": "next build && node scripts/write-static-headers.mjs",
     "start": "next start",
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
-    "build:cf": "opennextjs-cloudflare build",
-    "preview:cf": "opennextjs-cloudflare preview",
-    "deploy:cf": "node scripts/assert-production-build.mjs && opennextjs-cloudflare deploy",
-    "test": "vitest run"
+    "build:cf": "pnpm run build",
+    "preview:cf": "wrangler dev",
+    "deploy:cf": "node scripts/assert-production-build.mjs && wrangler deploy",
+    "test": "vitest run",
+    "test:routing": "vitest run --config vitest.routing.config.ts"
   },
   "dependencies": {
     "@sentry/nextjs": "^10.78.0",

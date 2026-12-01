@@ -60,3 +60,12 @@ jobs:
         env:
           # The website build requires an explicit telemetry decision (apps/web/BUILD.md).
           TC_TELEMETRY: 'off'
+
+      # The website's redirect and rewrite rules, run in Cloudflare's local asset
+      # router. Wrangler needs Node 22; everything above stays on Node 20.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Test static routing
+        run: pnpm --filter @tc/web run test:routing

@@ -1,0 +1,45 @@
+# Dynamic routes of the static export. Each has ONE prebuilt shell (placeholder "_");
+# the browser reads the real value from its own address. Cloudflare follows these rules
+# even when a file exists, so real files that a placeholder would swallow come first.
+# scripts/check-static-routing.mjs verifies every file and route. First match wins.
+
+# --- trailing slashes: 308 to the same address without it ---
+# These must stay above every rewrite. Without them the asset router rewrites
+# /c/TOKEN/ to the shell and then redirects to /c/_, which loses the token.
+# One rule per depth: each placeholder is a single segment, so the destination
+# can never begin with "//" and leave the site.
+/:a/ /:a 308
+/:a/:b/ /:a/:b 308
+/:a/:b/:c/ /:a/:b/:c 308
+/:a/:b/:c/:d/ /:a/:b/:c/:d 308
+
+# --- real files that a rule below would otherwise capture ---
+/capsule/new /capsule/new 200
+/capsule/new.txt /capsule/new.txt 200
+/capsule/new/* /capsule/new/:splat 200
+/collections/__next.* /collections/__next.:splat 200
+
+# --- recipient links ---
+# The link preview image's earlier address, which link previews may have kept.
+# It was served under any token. The build fails if the target stops being the
+# image that recipient pages advertise (scripts/write-static-headers.mjs).
+/c/:token/opengraph-image-tvlhpa.png /opengraph-image-y30fs4.png 200
+/c/:token.txt /c/_.txt 200
+/c/:token/* /c/_/:splat 200
+/c/:token /c/_ 200
+
+# --- capsules (edit before detail) ---
+/capsule/:id/edit.txt /capsule/_/edit.txt 200
+/capsule/:id/edit/* /capsule/_/edit/:splat 200
+/capsule/:id/edit /capsule/_/edit 200
+/capsule/:id.txt /capsule/_.txt 200
+/capsule/:id/* /capsule/_/:splat 200
+/capsule/:id /capsule/_ 200
+
+# --- collections and guest capsules ---
+/collections/:id.txt /collections/_.txt 200
+/collections/:id/* /collections/_/:splat 200
+/collections/:id /collections/_ 200
+/try/capsule/:id.txt /try/capsule/_.txt 200
+/try/capsule/:id/* /try/capsule/_/:splat 200
+/try/capsule/:id /try/capsule/_ 200

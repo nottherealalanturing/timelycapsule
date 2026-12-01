@@ -8,6 +8,9 @@ import { OCCASIONS } from '../lib/marketing/occasions';
  * `/legal/*` stays out until the reviewed documents are pasted in (the pages
  * are `noindex` placeholders — listing them would advertise stubs).
  */
+// Written to a file at build time (static export).
+export const dynamic = 'force-static';
+
 export default function sitemap(): MetadataRoute.Sitemap {
   const now = new Date();
   return [
