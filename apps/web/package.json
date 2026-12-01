@@ -11,7 +11,8 @@
     "build:cf": "pnpm run build",
     "preview:cf": "wrangler dev",
     "deploy:cf": "node scripts/assert-production-build.mjs && wrangler deploy",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:routing": "vitest run --config vitest.routing.config.ts"
   },
   "dependencies": {
     "@sentry/nextjs": "^10.78.0",

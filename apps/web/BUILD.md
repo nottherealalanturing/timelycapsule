@@ -41,7 +41,8 @@ run no code of ours, so the free plan's per-request Worker CPU limit does not ap
   anything deeper.
 - **Preview image:** the recipient preview image also answers at its earlier address. If its
   generated name changes, the build stops until the rule in `public/_redirects` is updated.
-- `test/static-routing.test.ts` runs these rules in Cloudflare's local asset router.
+- `pnpm --filter @tc/web run test:routing` runs these rules in Cloudflare's local asset router.
+  Wrangler needs Node 22 or newer (so does `preview:cf`); CI runs this step on Node 22.
 - Security headers live in `security-headers.ts`; the build writes them to `out/_headers`.
 
 ## Local production build (testing only)

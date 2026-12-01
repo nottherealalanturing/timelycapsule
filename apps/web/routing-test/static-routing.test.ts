@@ -4,6 +4,8 @@
  * headers. The pages are stand-ins: each file's content is its own name, so a
  * response shows which file was served. `scripts/check-static-routing.mjs` does
  * the same checks against a real build.
+ *
+ * Run with `pnpm --filter @tc/web run test:routing`, on Node 22 or newer.
  */
 import { spawn, type ChildProcess } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
