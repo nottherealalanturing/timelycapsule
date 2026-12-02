@@ -7,8 +7,13 @@
 //
 // Rules this module enforces:
 //   - sessionStorage only (one tab, gone when the tab closes). Never localStorage,
-//     IndexedDB, cookies, URLs or analytics. If sessionStorage is unavailable (private
-//     modes, blocked storage) nothing is persisted and everything still works in memory.
+//     IndexedDB or cookies, and never written to the page URL, history or analytics. If
+//     sessionStorage is unavailable (private modes, blocked storage) nothing is persisted and
+//     everything still works in memory.
+//   - Storage is separate from transport. Today the API contract carries the proof to the server
+//     as the `identityGate` QUERY parameter of `GET /v1/r/:token` (web and mobile alike), so it
+//     appears in the request URL and in access logs for its one-hour life. Moving it to a header
+//     is an API change tracked separately; this module does not change the transport.
 //   - Never reused after it expires. The client allows a little less than the server's hour
 //     (the clock starts when the page stored it, which is after the server issued it), so
 //     a stored proof is never presented after the server would refuse it.
