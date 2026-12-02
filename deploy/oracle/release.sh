@@ -30,7 +30,8 @@ echo "OK: $TAG -> $SHA is clean, checked out, and on origin/main"
 [ "${DRY_RUN:-0}" = 1 ] && { echo "DRY_RUN: stopping before build"; exit 0; }
 
 IMG="timelycapsule-api:$TAG"
-SSH="ssh -o BatchMode=yes -o ConnectTimeout=15 tc-app"
+HOST="${TC_SSH_HOST:-tc-app}"   # e.g. TC_SSH_HOST=tc-app-wg when only the WireGuard path is allowed
+SSH="ssh -o BatchMode=yes -o ConnectTimeout=15 $HOST"
 $SSH true || { echo "REFUSE: cannot reach tc-app over SSH (admin IP changed? use WireGuard/Bastion)"; exit 1; }
 FREE_KB=$($SSH "df --output=avail -k / | tail -1")
 [ "$FREE_KB" -ge 6000000 ] || { echo "REFUSE: tc-app has less than 6 GB free"; exit 1; }
@@ -51,7 +52,7 @@ docker save "$IMG" | gzip -1 | $SSH 'gunzip | sudo docker load'
 REMOTE_ID=$($SSH "sudo docker image inspect '$IMG' --format '{{.Id}}'")
 if [ "$REMOTE_ID" != "$ID" ]; then
   echo "ERROR: server image id ($REMOTE_ID) differs from build ($ID). Nothing was started."
-  echo "Remove the bad image with: ssh tc-app 'sudo docker image rm $IMG'"
+  echo "Remove the bad image with: ssh $HOST 'sudo docker image rm $IMG'"
   exit 1
 fi
 echo "OK: server image id matches build ($ID)"

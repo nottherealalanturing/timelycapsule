@@ -2,10 +2,12 @@
 
 Two steps, kept apart on purpose:
 
-1. **Ship the image** (your Mac): `deploy/oracle/release.sh <tag>` builds the image for arm64 and loads it on tc-app. It refuses unless the tag points at a commit on `origin/main`. It starts nothing.
+1. **Ship the image** (your Mac): `deploy/oracle/release.sh <tag>` (set `TC_SSH_HOST=tc-app-wg` when only the WireGuard path is allowed; default `tc-app`) builds the image for arm64 and loads it on tc-app. It refuses unless the tag points at a commit on `origin/main`. It starts nothing.
 2. **Switch** (tc-app): `sudo /opt/timelycapsule/tc-switch <tag>` runs the database migration alone, and only if that passes replaces api, worker and scheduler.
 
 Why the migration runs alone: `docker compose up -d` removes and recreates api/worker/scheduler *before* it runs the migration, so a migration that fails used to leave all three stopped. Tested on 2026-12-02.
+
+For a release onto an empty database (nothing from the old one kept), follow `FRESH-START.md` instead of switching directly.
 
 ## First run on Oracle (once)
 
