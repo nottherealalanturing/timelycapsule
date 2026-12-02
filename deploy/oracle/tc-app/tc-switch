@@ -34,7 +34,7 @@ cd "$DIR" || { echo "REFUSE: cannot cd to $DIR"; exit 2; }
 "${DOCKER[@]}" image inspect "timelycapsule-api:$TAG" >/dev/null 2>&1 || { echo "REFUSE: image timelycapsule-api:$TAG is not on this host (run release.sh first)"; exit 2; }
 
 PREV=$(sed -n 's/^IMAGE_TAG=//p' .env | head -1)
-set_tag() { local t="$1" tmp; tmp=$(mktemp "$DIR/.env.XXXXXX") && awk -v t="$t" 'BEGIN{d=0} /^IMAGE_TAG=/{print "IMAGE_TAG=" t; d=1; next} {print} END{if(!d) print "IMAGE_TAG=" t}' .env > "$tmp" && chmod --reference=.env "$tmp" 2>/dev/null; mv "$tmp" .env; }
+set_tag() { local t="$1" tmp; tmp=$(mktemp "$DIR/.env.XXXXXX") && cp -p .env "$tmp" && awk -v t="$t" 'BEGIN{d=0} /^IMAGE_TAG=/{print "IMAGE_TAG=" t; d=1; next} {print} END{if(!d) print "IMAGE_TAG=" t}' .env > "$tmp" && mv "$tmp" .env; }
 
 echo "tc-switch: $PREV -> $TAG"
 echo "Sequence: (1) migrate on its own  (2) only if that succeeds, replace api/worker/scheduler  (3) wait for health."
