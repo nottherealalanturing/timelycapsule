@@ -1,13 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { eq, sql } from 'drizzle-orm';
-import { SignJWT } from 'jose';
 import request from 'supertest';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import '../../env.js';
 import { createApp } from '../../app.js';
 import { db, pool } from '../../db/client.js';
 import { auditEvents, capsuleRecipients, capsules, users } from '../../db/schema/index.js';
-import { getJwtKeys } from '../auth/keys.js';
 
 const app = createApp(db);
 const createdUserIds: string[] = [];
@@ -48,6 +46,8 @@ async function sealedCapsuleWithRecipient(token: string) {
 }
 
 describe('POST /capsules/:id/recipients/:rid/new-link (F1 Phase 0b)', () => {
+  afterEach(() => vi.useRealTimers());
+
   afterAll(async () => {
     for (const id of createdUserIds) await db.delete(users).where(eq(users.id, id));
     await pool.end();
@@ -87,15 +87,23 @@ describe('POST /capsules/:id/recipients/:rid/new-link (F1 Phase 0b)', () => {
     expect((await request(app).post(url).send()).status).toBe(401);
     expect((await request(app).post(url).set('Authorization', 'Bearer not-a-jwt').send()).status).toBe(401);
 
-    const { privateKey } = await getJwtKeys();
-    const expired = await new SignJWT({ sid: randomUUID() })
-      .setProtectedHeader({ alg: 'RS256' })
-      .setSubject(randomUUID())
-      .setIssuer('timelycapsule')
-      .setIssuedAt(Math.floor(Date.now() / 1000) - 3600)
-      .setExpirationTime(Math.floor(Date.now() / 1000) - 1800)
-      .sign(privateKey);
-    expect((await request(app).post(url).set('Authorization', `Bearer ${expired}`).send()).status).toBe(401);
+    // Access token past its 15-minute lifetime (only the clock is moved; the request itself is real).
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 16 * 60_000 });
+    const lateRes = await request(app).post(url).set('Authorization', `Bearer ${token}`).send();
+    vi.useRealTimers();
+    expect(lateRes.status).toBe(401);
+
+    // Session ended (logout) while the access token is still within its lifetime.
+    const second = await createUser();
+    const other = await sealedCapsuleWithRecipient(second.token);
+    const loggedOut = await request(app).post('/v1/auth/logout').set('Authorization', `Bearer ${second.token}`).send({});
+    expect(loggedOut.status).toBeLessThan(300);
+    const afterLogout = await request(app)
+      .post(`/v1/capsules/${other.id}/recipients/${other.rid}/new-link`)
+      .set('Authorization', `Bearer ${second.token}`)
+      .send();
+    expect(afterLogout.status).toBe(401);
+    expect((await request(app).get(`/v1/r/${other.firstToken}`)).status).toBe(200);
 
     expect((await request(app).get(`/v1/r/${firstToken}`)).status).toBe(200);
   });
