@@ -70,6 +70,63 @@ describe('capsules module (T-08)', () => {
     expect(res.body.capsule.publicId).toMatch(/^[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{8}$/);
   });
 
+  describe('announceOnSeal defaults off (F1 Phase 0)', () => {
+    it('API-created capsules start with announceOnSeal false, stored and returned', async () => {
+      const { app, accessToken } = await createVerifiedUser();
+      const res = await authed(app, accessToken).post('/v1/capsules').send({ type: 'personal' });
+      expect(res.body.capsule.announceOnSeal).toBe(false);
+      const [row] = await db.select().from(capsules).where(eq(capsules.id, res.body.capsule.id));
+      expect(row?.announceOnSeal).toBe(false);
+      const got = await authed(app, accessToken).get(`/v1/capsules/${res.body.capsule.id}`);
+      expect(got.body.capsule.announceOnSeal).toBe(false);
+    });
+
+    it('keeps an explicit owner opt-in, and the owner can turn it off again', async () => {
+      const { app, accessToken } = await createVerifiedUser();
+      const id = (await authed(app, accessToken).post('/v1/capsules').send({ type: 'personal' })).body.capsule.id;
+      const on = await authed(app, accessToken).patch(`/v1/capsules/${id}`).send({ announceOnSeal: true });
+      expect(on.status).toBe(200);
+      expect(on.body.capsule.announceOnSeal).toBe(true);
+      const off = await authed(app, accessToken).patch(`/v1/capsules/${id}`).send({ announceOnSeal: false });
+      expect(off.body.capsule.announceOnSeal).toBe(false);
+    });
+
+    it('rejects a malformed value and leaves the setting off', async () => {
+      const { app, accessToken } = await createVerifiedUser();
+      const id = (await authed(app, accessToken).post('/v1/capsules').send({ type: 'personal' })).body.capsule.id;
+      const bad = await authed(app, accessToken).patch(`/v1/capsules/${id}`).send({ announceOnSeal: 'yes' });
+      expect(bad.status).toBe(400);
+      const [row] = await db.select().from(capsules).where(eq(capsules.id, id));
+      expect(row?.announceOnSeal).toBe(false);
+    });
+
+    it("does not let another user turn it on", async () => {
+      const a = await createVerifiedUser();
+      const b = await createVerifiedUser();
+      const id = (await authed(a.app, a.accessToken).post('/v1/capsules').send({ type: 'personal' })).body.capsule.id;
+      const res = await authed(b.app, b.accessToken).patch(`/v1/capsules/${id}`).send({ announceOnSeal: true });
+      expect(res.status).toBe(404);
+      const [row] = await db.select().from(capsules).where(eq(capsules.id, id));
+      expect(row?.announceOnSeal).toBe(false);
+    });
+
+    it('a duplicate never inherits an earlier opt-in', async () => {
+      const { app, accessToken } = await createVerifiedUser();
+      const id = (await authed(app, accessToken).post('/v1/capsules').send({ type: 'personal' })).body.capsule.id;
+      await authed(app, accessToken).patch(`/v1/capsules/${id}`).send({ announceOnSeal: true });
+      const dup = await authed(app, accessToken).post(`/v1/capsules/${id}/duplicate`).send({});
+      expect(dup.body.capsule.announceOnSeal).toBe(false);
+    });
+
+    it('a stored NULL is read as off, not on', async () => {
+      const { app, accessToken } = await createVerifiedUser();
+      const id = (await authed(app, accessToken).post('/v1/capsules').send({ type: 'personal' })).body.capsule.id;
+      await db.update(capsules).set({ announceOnSeal: null }).where(eq(capsules.id, id));
+      const got = await authed(app, accessToken).get(`/v1/capsules/${id}`);
+      expect(got.body.capsule.announceOnSeal).toBe(false);
+    });
+  });
+
   it('lists own capsules without ciphertext fields', async () => {
     const { app, accessToken } = await createVerifiedUser();
     await authed(app, accessToken).post('/v1/capsules').send({ type: 'personal' });

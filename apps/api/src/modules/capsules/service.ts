@@ -58,7 +58,9 @@ export async function createCapsule(db: Database, ownerId: string, input: Create
   const publicId = await generateUniquePublicId(db);
   const [row] = (await db
     .insert(capsules)
-    .values({ ownerId, type: input.type, publicId, state: 'draft' })
+    // F1 Phase 0: announcing emails the recipient link (with its key) through the API, so it starts OFF and
+    // the owner opts in with PATCH { announceOnSeal: true }. Set here, not only by the web client.
+    .values({ ownerId, type: input.type, publicId, state: 'draft', announceOnSeal: false })
     .returning()) as [CapsuleRow];
 
   await audit(db, { actorType: 'user', actorId: ownerId, action: 'capsule.created', subjectType: 'capsule', subjectId: row.id });
@@ -245,7 +247,8 @@ export async function duplicateCapsule(db: Database, ownerId: string, capsuleId:
   const copyableFields = snapshotOf(row);
   const [created] = (await db
     .insert(capsules)
-    .values({ ownerId, type: row.type, publicId, state: 'draft', ...copyableFields })
+    // A copy never inherits an earlier opt-in to announcing (F1 Phase 0).
+    .values({ ownerId, type: row.type, publicId, state: 'draft', ...copyableFields, announceOnSeal: false })
     .returning()) as [CapsuleRow];
 
   await audit(db, {

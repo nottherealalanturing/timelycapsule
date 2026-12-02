@@ -38,7 +38,7 @@ export function toCapsule(row: CapsuleRow, extra: CapsuleOrgExtra = {}): Capsule
     seals: (row.seals ?? []) as Seal[],
     allowDownload: row.allowDownload ?? true,
     recipientsVisible: row.recipientsVisible ?? false,
-    announceOnSeal: row.announceOnSeal ?? true,
+    announceOnSeal: row.announceOnSeal ?? false, // a missing value means no announce (matches recipients/service.ts)
     requireRecipientVerification: row.requireRecipientVerification ?? false,
     replyPrompt: row.replyPrompt,
     location: row.location as Capsule['location'],

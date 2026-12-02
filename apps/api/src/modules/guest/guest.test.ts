@@ -69,6 +69,14 @@ describe('guest mode (T-15b)', () => {
     expect(action?.kind).toBe('capsule_unlock');
   });
 
+  it('creates guest capsules with announceOnSeal off (F1 Phase 0)', async () => {
+    const guestToken = await createGuestSession();
+    const res = await request(app).post('/v1/guest/capsules').set('Authorization', `Bearer ${guestToken}`).send({}).expect(201);
+    trackedCapsuleIds.push(res.body.id);
+    const [row] = await db.select().from(capsules).where(eq(capsules.id, res.body.id));
+    expect(row?.announceOnSeal).toBe(false);
+  });
+
   it('rejects a second capsule for the same session (1-capsule cap)', async () => {
     const guestToken = await createGuestSession();
     const first = await request(app).post('/v1/guest/capsules').set('Authorization', `Bearer ${guestToken}`).send({}).expect(201);

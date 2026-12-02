@@ -14,7 +14,12 @@ export const LOG_REDACT_OPTIONS = {
   censor: '[Redacted]',
 };
 
-const DB_FIELDS = ['code', 'constraint', 'table', 'column', 'schema', 'severity'] as const;
+// Postgres' own metadata. Never `detail`, `where`, `hint` or `message`: for a unique or type error they quote
+// the offending value ("Key (email)=(a@b) already exists", "invalid input syntax ... \"<value>\"").
+const DB_FIELDS = ['code', 'constraint', 'table', 'column', 'schema', 'severity', 'routine', 'dataType', 'position'] as const;
+
+/** drizzle's DrizzleQueryError carries the SQL with `$n` placeholders in `.query`, and the values in `.params`. */
+const SQL_MAX = 400;
 
 /**
  * Database errors must never reach the logs with their query parameters: drizzle's DrizzleQueryError
@@ -33,6 +38,12 @@ export function safeErrSerializer(err: unknown): unknown {
       const v = (e as unknown as Record<string, unknown>)[f];
       if (typeof v === 'string' && !(f in out)) out[f] = v;
     }
+  }
+  // The statement text (placeholders only) tells you which query failed. Drop it if anything value-like
+  // slipped in, such as a key fragment from raw SQL.
+  for (const e of chain) {
+    const q = (e as { query?: unknown }).query;
+    if (typeof q === 'string' && !/#(?:k|k2|p2)=/.test(q)) { out.query = q.slice(0, SQL_MAX); break; }
   }
   return out;
 }

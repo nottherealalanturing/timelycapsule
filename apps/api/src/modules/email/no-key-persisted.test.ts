@@ -44,6 +44,17 @@ describe('F1 phase 0: the recipient key is not persisted or logged', () => {
     expect(all).not.toContain(KEY);
     expect(all).toContain('23505');
     expect(all).toContain('recipients_pkey');
+    // The failed statement stays diagnosable, with placeholders and no values.
+    expect(all).toContain('insert into outbound_messages (payload) values ($1)');
+  });
+
+  it('never logs pg detail or hint, which quote offending values', () => {
+    const lines: string[] = [];
+    const stream = new Writable({ write(c, _e, cb) { lines.push(String(c)); cb(); } });
+    const log = pino({ serializers: { err: (e: unknown) => safeErrSerializer(e) } }, stream);
+    const pgErr = Object.assign(new Error('boom'), { code: '23505', severity: 'ERROR', detail: `Key (email)=(${KEY}) already exists.`, hint: KEY });
+    log.error({ err: new DrizzleQueryError('select 1', [], pgErr) }, 'x');
+    expect(lines.join('')).not.toContain(KEY);
   });
 
   it('leaves ordinary errors serialised as before', () => {

@@ -287,19 +287,8 @@ export const systemApi = {
 };
 
 export const capsulesApi = {
-  /**
-   * F1 Phase 0: the server still defaults `announceOnSeal` to true, and announcing sends the recipient link
-   * (with its key) to the API. Until Phase 1 removes that, every capsule the web app creates starts with
-   * announcing OFF; the owner must opt in. Fails closed: if the opt-out cannot be saved, creation fails.
-   */
-  create: async (input: CreateCapsuleRequest) => {
-    const created = await request('/capsules', CapsuleResponseSchema, {
-      method: 'POST',
-      auth: true,
-      body: CreateCapsuleRequestSchema.parse(input),
-    });
-    return capsulesApi.patch(created.capsule.id, { announceOnSeal: false });
-  },
+  create: (input: CreateCapsuleRequest) =>
+    request('/capsules', CapsuleResponseSchema, { method: 'POST', auth: true, body: CreateCapsuleRequestSchema.parse(input) }),
 
   list: (query: Partial<ListCapsulesQuery> = {}) => {
     const entries = Object.entries(query).filter(([, v]) => v !== undefined) as [string, string | number][];
