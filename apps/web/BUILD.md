@@ -34,11 +34,15 @@ run no code of ours, so the free plan's per-request Worker CPU limit does not ap
 - **Dynamic routes** prebuild one shell with the placeholder `_` (`lib/static-shell.ts`).
   Read the real value with `useRouteParam()`; `useParams()` returns `_` on a direct load.
 - A new dynamic route needs rules in `public/_redirects` (page, `.txt`, `/*`). Cloudflare
-  applies rules even when a file exists, so a static sibling (like `/capsule/new`) needs its
-  own rules first. `check-static-routing.mjs` catches mistakes.
-- **Trailing slashes** redirect with 308 to the address without one. These rules must stay above
-  every rewrite, or `/c/<token>/` loses its token. They cover four path segments; add a rule for
-  anything deeper.
+  applies rules even when a file exists, so a static sibling (like `/capsule/new`) needs a
+  static rule of its own, above every rule with a placeholder. **Cloudflare's edge does not read
+  the file like `wrangler dev` does** (static rules only count before the first dynamic rule;
+  dynamic rules run in ASCII order of their source text, not file order; a rule that rewrites to
+  itself is skipped). The header of `public/_redirects` has the details, and
+  `test/redirect-rules.test.ts` enforces them. Only a real deployment settles it: run
+  `check-static-routing.mjs <preview url>` (the Deploy Web workflow does) before promoting.
+- **Trailing slashes** redirect with 308 to the address without one. Their rules sort first, so
+  `/c/<token>/` keeps its token. They cover four path segments; add a rule for anything deeper.
 - **Preview image:** the recipient preview image also answers at its earlier address. If its
   generated name changes, the build stops until the rule in `public/_redirects` is updated.
 - `pnpm --filter @tc/web run test:routing` runs these rules in Cloudflare's local asset router.

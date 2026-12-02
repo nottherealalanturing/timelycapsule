@@ -16,7 +16,7 @@ for (const path of ['out/specimen.html', 'out/specimen.txt', 'out/specimen']) {
   rmSync(path, { recursive: true, force: true });
 }
 
-const previewRule = readFileSync('out/_redirects', 'utf8').match(/^\/c\/:token\/opengraph-image-\S+ (\S+) 200$/m);
+const previewRule = readFileSync('out/_redirects', 'utf8').match(/^\/c\/:a\/opengraph-image-\S+ (\S+) 200$/m);
 const advertised = readFileSync('out/c/_.html', 'utf8').match(/property="og:image" content="([^"]+)"/);
 if (!previewRule || !advertised || new URL(advertised[1]).pathname !== previewRule[1] || !existsSync(`out${previewRule[1]}`)) {
   console.error(

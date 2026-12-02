@@ -19,13 +19,19 @@ import { headersFile, securityHeaders } from '../security-headers';
 const WEB = join(__dirname, '..');
 const ENV = { NEXT_PUBLIC_API_URL: 'https://api.timelycapsule.com/v1', TC_TELEMETRY: 'off' };
 const rules = readFileSync(join(WEB, 'public/_redirects'), 'utf8');
-const IMAGE = rules.match(/^\/c\/:token\/opengraph-image-tvlhpa\.png (\S+) 200$/m)?.[1] ?? '/missing.png';
+const IMAGE = rules.match(/^\/c\/:a\/opengraph-image-tvlhpa\.png (\S+) 200$/m)?.[1] ?? '/missing.png';
 
 const FILES = [
   '404.html', 'index.html', 'pricing.html', 'help.html', 'help/recipient-guide.html', 'legal/privacy.html',
   'login.html', 'reset.html', 'settings.html', 'settings/account.html', 'capsule/new.html', 'capsule/_.html',
   'capsule/_/edit.html', 'c/_.html', 'collections.html', 'collections/_.html', 'try.html', 'try/capsule/_.html',
   '.well-known/assetlinks.json', IMAGE.slice(1),
+  // Payload files and sibling files that a dynamic rule could swallow (the 43 failures on the real edge).
+  'c/_.txt', 'capsule/_.txt', 'capsule/_/edit.txt', 'collections/_.txt', 'try/capsule/_.txt', 'capsule/new.txt',
+  'capsule/new/__next._full.txt', 'capsule/new/__next._tree.txt', 'capsule/new/__next.capsule.new.__PAGE__.txt',
+  'capsule/_/__next._full.txt', 'collections/__next._full.txt', 'collections/__next._tree.txt',
+  'collections/__next.!KGFwcCk.collections.__PAGE__.txt', 'collections/_/__next._full.txt',
+  'c/_/__next._full.txt', 'try/capsule/_/__next._full.txt',
 ];
 
 let directory: string;
@@ -187,5 +193,37 @@ describe('/settings', () => {
   it('is served as a page, as before: the page itself moves on to /settings/account', async () => {
     const res = await request('/settings?tab=1');
     expect([res.status, res.location, res.body]).toEqual([200, null, 'settings.html']);
+  });
+});
+
+describe('payload files and siblings of dynamic routes (the cases that failed on the real edge)', () => {
+  const CASES: [string, string][] = [
+    ['/capsule/new', 'capsule/new.html'],
+    ['/capsule/new.txt', 'capsule/new.txt'],
+    ['/capsule/new/__next._full.txt', 'capsule/new/__next._full.txt'],
+    ['/capsule/new/__next._tree.txt', 'capsule/new/__next._tree.txt'],
+    ['/capsule/new/__next.capsule.new.__PAGE__.txt', 'capsule/new/__next.capsule.new.__PAGE__.txt'],
+    ['/collections/__next._full.txt', 'collections/__next._full.txt'],
+    ['/collections/__next._tree.txt', 'collections/__next._tree.txt'],
+    ['/collections/__next.!KGFwcCk.collections.__PAGE__.txt', 'collections/__next.!KGFwcCk.collections.__PAGE__.txt'],
+    ['/c/_.txt', 'c/_.txt'],
+    ['/c/Zk3-aQ_9xLmTOKEN.txt', 'c/_.txt'],
+    ['/capsule/_.txt', 'capsule/_.txt'],
+    ['/capsule/0b6c1f7e-2222-4333-8444-955566667777.txt', 'capsule/_.txt'],
+    ['/capsule/new-but-not-new.txt', 'capsule/_.txt'],
+    ['/capsule/0b6c1f7e-2222-4333-8444-955566667777/edit.txt', 'capsule/_/edit.txt'],
+    ['/capsule/0b6c1f7e-2222-4333-8444-955566667777/__next._full.txt', 'capsule/_/__next._full.txt'],
+    ['/collections/_.txt', 'collections/_.txt'],
+    ['/collections/0b6c1f7e-2222-4333-8444-955566667777.txt', 'collections/_.txt'],
+    ['/collections/0b6c1f7e-2222-4333-8444-955566667777/__next._full.txt', 'collections/_/__next._full.txt'],
+    ['/try/capsule/_.txt', 'try/capsule/_.txt'],
+    ['/try/capsule/0b6c1f7e-2222-4333-8444-955566667777.txt', 'try/capsule/_.txt'],
+    ['/try/capsule/0b6c1f7e-2222-4333-8444-955566667777/__next._full.txt', 'try/capsule/_/__next._full.txt'],
+    ['/c/Zk3-aQ_9xLmTOKEN/__next._full.txt', 'c/_/__next._full.txt'],
+  ];
+  it.each(CASES)('%s serves %s, with the security headers', async (path, file) => {
+    const res = await request(path);
+    expect([res.status, res.body]).toEqual([200, file]);
+    expectSecurityHeaders(res.headers);
   });
 });
