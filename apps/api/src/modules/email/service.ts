@@ -93,7 +93,9 @@ export async function sendSomethingWaiting(
     template: 'something-waiting',
     subject: `${input.senderName} sealed something for you`,
     node: SomethingWaiting(input),
-    payload: input,
+    // The link carries the capsule key in its #k= fragment. It is rendered into the email and never
+    // written to the ledger (F1 Phase 0). The API/provider still see it until Phase 1 removes it.
+    payload: { senderName: input.senderName, teaser: input.teaser },
   });
 }
 

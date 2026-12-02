@@ -85,7 +85,7 @@ export async function createGuestCapsule(db: Database, sessionId: string, input:
   const publicId = await generateUniquePublicId(db);
   const [row] = (await db
     .insert(capsules)
-    .values({ guestSessionId: sessionId, type: 'micro', publicId, state: 'draft', title: input.title, cover: input.cover, allowDownload: true })
+    .values({ guestSessionId: sessionId, type: 'micro', publicId, state: 'draft', title: input.title, cover: input.cover, allowDownload: true, announceOnSeal: false })
     .returning()) as [CapsuleRow];
 
   // The anonymous link-holder — a single un-named capsule_recipients row

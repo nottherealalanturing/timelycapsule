@@ -83,3 +83,9 @@ export const BlocksListResponseSchema = z.object({
   data: z.array(BlockSchema),
 });
 export type BlocksListResponse = z.infer<typeof BlocksListResponseSchema>;
+
+/** Response to replacing a recipient's link: the new one-time access token. The capsule key is never part of this. */
+export const NewLinkResponseSchema = z.object({
+  accessToken: z.string().min(1),
+});
+export type NewLinkResponse = z.infer<typeof NewLinkResponseSchema>;

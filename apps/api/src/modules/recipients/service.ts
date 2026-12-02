@@ -1,5 +1,5 @@
 import type { CreateRecipientRequest, PatchRecipientRequest, Recipient } from '@tc/contracts';
-import { and, count, eq, gte } from 'drizzle-orm';
+import { and, count, eq, gte, isNull, ne } from 'drizzle-orm';
 import type { Database } from '../../db/client.js';
 import { audit } from '../../db/audit.js';
 import { ApiError } from '../../lib/errors.js';
@@ -282,4 +282,59 @@ export async function resendInvite(db: Database, ownerId: string, capsuleId: str
   const capsule = await findOwnedCapsuleOrThrow(db, ownerId, capsuleId);
   assertCanManageRecipients(capsule);
   await sendRecipientLink(db, ownerId, capsuleId, recipientId, link, 'recipient.invite_resent');
+}
+
+/**
+ * Replaces a recipient's link (F1 Phase 0b): a new one-time access token, returned once. The stored hash
+ * is overwritten, so the previous link stops working at once: one active link per recipient.
+ *
+ * The capsule key is not involved here and never reaches this process: the owner's browser rebuilds the
+ * key from the owner's own wrapped copy (after re-entering their password) and assembles the link itself.
+ * Only sealed capsules, and only recipients who have not opened it. Opened state is left untouched. The
+ * audit row carries the recipient id and nothing else (no token, no hash, no link).
+ */
+export async function replaceRecipientLink(db: Database, ownerId: string, capsuleId: string, recipientId: string): Promise<string> {
+  const capsule = await findOwnedCapsuleOrThrow(db, ownerId, capsuleId);
+  if (capsule.state !== 'sealed') {
+    throw ApiError.linkReplaceNotAllowed('A replacement link can only be made while the capsule is sealed');
+  }
+  const [recipient] = await db
+    .select()
+    .from(capsuleRecipients)
+    .where(and(eq(capsuleRecipients.id, recipientId), eq(capsuleRecipients.capsuleId, capsuleId)))
+    .limit(1);
+  // Masked as not found, like every other sender-side route: a blocked address is never revealed to the sender.
+  if (!recipient || recipient.status === 'blocked_suppressed') {
+    throw ApiError.notFound('Recipient not found');
+  }
+  if (recipient.status === 'opened' || recipient.firstOpenedAt) {
+    throw ApiError.linkReplaceNotAllowed('This recipient has already opened the capsule, so their link cannot be replaced');
+  }
+
+  const token = generateAccessToken();
+  // The conditions are repeated in the UPDATE so a recipient opening it between the read and the write cannot be re-linked.
+  const updated = await db
+    .update(capsuleRecipients)
+    .set({ accessTokenHash: hashAccessToken(token) })
+    .where(
+      and(
+        eq(capsuleRecipients.id, recipientId),
+        eq(capsuleRecipients.capsuleId, capsuleId),
+        isNull(capsuleRecipients.firstOpenedAt),
+        ne(capsuleRecipients.status, 'opened'),
+      ),
+    )
+    .returning({ id: capsuleRecipients.id });
+  if (updated.length === 0) {
+    throw ApiError.linkReplaceNotAllowed('This recipient has already opened the capsule, so their link cannot be replaced');
+  }
+  await audit(db, {
+    actorType: 'user',
+    actorId: ownerId,
+    action: 'recipient.link_replaced',
+    subjectType: 'capsule',
+    subjectId: capsuleId,
+    metadata: { recipientId },
+  });
+  return token;
 }

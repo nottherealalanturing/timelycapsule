@@ -245,5 +245,7 @@ export function useGuestDraft(guestToken: string | null): GuestDraft {
     },
     registerRecipientToken: () => {},
     sendAnnounceToAll: async () => ({ total: 0, succeeded: 0, failedRecipientIds: [] }),
+    buildShareLinks: () => [],
+    forgetShareTokens: () => {},
   };
 }

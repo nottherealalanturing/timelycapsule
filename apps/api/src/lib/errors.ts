@@ -103,6 +103,11 @@ export class ApiError extends Error {
     return new ApiError('recipient_already_added', message, 409);
   }
 
+  /** A replacement link was refused: the capsule is not sealed, or the recipient has already opened it. */
+  static linkReplaceNotAllowed(message: string): ApiError {
+    return new ApiError('link_replace_not_allowed', message, 409);
+  }
+
   static recipientLocked(message = 'Recipients can only be edited before the capsule unlocks'): ApiError {
     return new ApiError('recipient_locked', message, 409);
   }

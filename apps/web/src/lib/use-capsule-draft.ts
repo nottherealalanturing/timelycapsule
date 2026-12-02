@@ -15,6 +15,7 @@ import { track } from './analytics';
 import { ApiClientError, capsulesApi, recipientsApi } from './api-client';
 import { decodeIvCiphertext, encodeIvCiphertext } from './capsule-crypto';
 import { useMasterKey } from './master-key-context';
+import { buildRecipientLink } from './share-links';
 
 import { emptyEnvelope, readEnvelope } from './letter-envelope';
 
@@ -155,6 +156,14 @@ export interface CapsuleDraft {
    * someone didn't.
    */
   sendAnnounceToAll: (capsuleId: string) => Promise<AnnounceResult>;
+  /**
+   * The recipient links, built here in the browser from the in-memory capsule key and the saved
+   * one-time access tokens, so the owner can hand them over themselves. Makes no request and sends
+   * nothing anywhere. Call it before `sendAnnounceToAll`, which discards the tokens.
+   */
+  buildShareLinks: () => { recipientId: string; link: string }[];
+  /** Drops the saved one-time tokens once the owner has been through the share step. */
+  forgetShareTokens: (capsuleId: string) => void;
 }
 
 const AUTOSAVE_IDLE_MS = 3000;
@@ -393,7 +402,7 @@ export function useCapsuleDraft(capsuleId: string | null): CapsuleDraft {
       const fragment = encodeCapsuleKeyForLink(capsuleKeyRef.current);
       const results = await Promise.allSettled(
         entries.map(([recipientId, accessToken]) => {
-          const link = `${window.location.origin}/c/${accessToken}#${fragment}`;
+          const link = buildRecipientLink(window.location.origin, accessToken, fragment);
           return recipientsApi.announce(capsuleIdForLink, recipientId, link);
         }),
       );
@@ -423,7 +432,23 @@ export function useCapsuleDraft(capsuleId: string | null): CapsuleDraft {
     [],
   );
 
+  const buildShareLinks = useCallback((): { recipientId: string; link: string }[] => {
+    if (!capsuleKeyRef.current) return [];
+    const fragment = encodeCapsuleKeyForLink(capsuleKeyRef.current);
+    return Array.from(recipientTokensRef.current.entries()).map(([recipientId, accessToken]) => ({
+      recipientId,
+      link: buildRecipientLink(window.location.origin, accessToken, fragment),
+    }));
+  }, []);
+
+  const forgetShareTokens = useCallback((id: string) => {
+    recipientTokensRef.current.clear();
+    clearRecipientTokens(id);
+  }, []);
+
   return {
+    buildShareLinks,
+    forgetShareTokens,
     capsule,
     contentDoc,
     loading,

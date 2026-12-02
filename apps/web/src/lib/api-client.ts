@@ -28,6 +28,7 @@ import {
   CreateMediaTicketResponseSchema,
   CreateRecipientRequestSchema,
   CreateRecipientResponseSchema,
+  NewLinkResponseSchema,
   CreateTagRequestSchema,
   DeleteAccountRequestSchema,
   DeletionPreviewResponseSchema,
@@ -379,6 +380,16 @@ export const recipientsApi = {
       method: 'POST',
       auth: true,
       body: SendAnnounceRequestSchema.parse({ link }),
+    }),
+
+  /**
+   * Replaces the recipient's link (the previous one stops working). Sends nothing: no body, and never a key.
+   * The one-time token comes back once and is turned into a link in the browser.
+   */
+  newLink: (capsuleId: string, recipientId: string) =>
+    request(`/capsules/${capsuleId}/recipients/${recipientId}/new-link`, NewLinkResponseSchema, {
+      method: 'POST',
+      auth: true,
     }),
 
   resendInvite: (capsuleId: string, recipientId: string, link: string) =>
