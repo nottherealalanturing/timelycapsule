@@ -4,6 +4,18 @@ import { outboundMessages } from '../../db/schema/index.js';
 
 type OutboundMessage = typeof outboundMessages.$inferSelect;
 
+const KEY_FRAGMENT = /#(?:k|k2|p2)=[^\s"'<>)]*/g;
+
+/** Defence in depth: whatever a caller passes, a capsule-key fragment is never persisted to the ledger. */
+export function scrubKeyFragments(value: unknown): unknown {
+  if (typeof value === 'string') return value.replace(KEY_FRAGMENT, '#[redacted]');
+  if (Array.isArray(value)) return value.map(scrubKeyFragments);
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, scrubKeyFragments(v)]));
+  }
+  return value;
+}
+
 export async function recordQueued(
   db: Database,
   input: { toRef: string; template: string; payload?: unknown },
@@ -14,7 +26,7 @@ export async function recordQueued(
       channel: 'email',
       toRef: input.toRef,
       template: input.template,
-      payload: input.payload,
+      payload: scrubKeyFragments(input.payload),
       state: 'queued',
     })
     .returning()) as [OutboundMessage];
