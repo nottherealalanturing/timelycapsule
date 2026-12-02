@@ -2,7 +2,8 @@
 # Reproducible release of the API image from a CLEAN, TAGGED commit that is already on origin/main.
 # Run on the Mac, inside the repo. It BUILDS and SHIPS an image; it never starts, stops, restarts or
 # reconfigures anything on the server: `docker load` only adds an image. Switching the running
-# stack (`docker compose up -d`) remains a separate, deliberate step printed at the end.
+# stack remains a separate, deliberate step printed at the end: migrate alone first, `docker compose up -d` only
+# if that succeeds (see deploy/oracle/tc-app/tc-switch).
 #
 # Guarantees (each one is a hard refusal, not a warning):
 #   1. TAG matches vYYYY.M.N.
@@ -57,11 +58,23 @@ echo "OK: server image id matches build ($ID)"
 
 cat <<MSG
 
-Image is on tc-app but NOTHING is running it yet. To switch (manual, on tc-app):
+Image is on tc-app but NOTHING is running it yet. The switch is a separate, deliberate step on tc-app, and
+the database migration runs FIRST and ALONE: \`docker compose up -d\` replaces api/worker/scheduler before it
+runs the migration, so a failing migration would leave all three stopped (tested 2026-12-02).
+
+Preferred (does exactly the steps below, stops on the first failure, restores .env itself):
+  sudo /opt/timelycapsule/tc-switch $TAG        # script: deploy/oracle/tc-app/tc-switch (install once, mode 0755)
+
+Manual equivalent, in this order, STOP at the first failure:
   1. cd /opt/timelycapsule && cp .env .env.pre-$TAG && sed -i 's/^IMAGE_TAG=.*/IMAGE_TAG=$TAG/' .env
-  2. sudo docker compose up -d        # migrate runs first, then api/worker/scheduler
-  3. verify: docker compose ps; curl -sk --resolve api.timelycapsule.com:443:127.0.0.1 https://api.timelycapsule.com/health
-  4. record in RUNBOOK: tag=$TAG commit=$SHA image=$ID
-Rollback: cp .env.pre-$TAG .env (restores the previous IMAGE_TAG) and 'sudo docker compose up -d'.
+  2. sudo docker compose run --rm -T migrate
+     - if this exits non-zero: do NOT run 'up -d'. Nothing was replaced; the old containers keep serving.
+       Restore with:  cp .env.pre-$TAG .env   then fix the release and build a NEW tag.
+  3. sudo docker compose up -d                  # only after step 2 exited 0
+  4. verify: docker compose ps; curl -sk --resolve api.timelycapsule.com:443:127.0.0.1 https://api.timelycapsule.com/health
+  5. record in RUNBOOK: tag=$TAG commit=$SHA image=$ID
+Rule for migrations: the previous app version keeps serving between steps 2 and 3, so every migration must be
+compatible with it (add first, remove in a later release).
+Rollback after step 3: cp .env.pre-$TAG .env (restores the previous IMAGE_TAG) and 'sudo docker compose up -d'.
          The previous image stays on the server; this script never removes images.
 MSG

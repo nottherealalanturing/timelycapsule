@@ -1,0 +1,80 @@
+#!/bin/bash
+# tc-switch <tag> (tc-app): switch the running stack to an image already loaded by release.sh, SAFELY.
+#
+# Sequence (each step only runs if the previous one succeeded):
+#   1. check the image exists on this host and the tag is well-formed
+#   2. keep a copy of .env (.env.pre-<tag>) and point IMAGE_TAG at the new image
+#   3. run the database migration ALONE:  docker compose run --rm -T migrate
+#        - fails  -> restore .env, exit 10, and DO NOT run `compose up -d`:
+#                    the running api/worker/scheduler containers were never touched and keep serving
+#        - passes -> go on
+#   4. only now replace the services:      docker compose up -d
+#   5. wait for the api health check; if it does not become healthy, say how to roll back (no automatic action)
+#
+# Why: `compose up -d` removes and recreates api/worker/scheduler BEFORE it runs the migration, so a failing
+# migration used to leave all three stopped (tested 2026-12-02, f1-evidence/f1-phase0-migration-failure).
+# Migrations must therefore stay compatible with the PREVIOUS app version, which serves for the few seconds
+# between step 3 and step 4 (expand/contract: never rename or drop a column in the same release that stops using it).
+#
+# Exit codes: 0 switched and healthy | 2 usage/refused | 10 migration failed, nothing replaced
+#             | 20 migration ok but `up -d` failed | 30 switched but api not healthy in time
+# Test hooks (never needed in production): TC_DIR, TC_COMPOSE, TC_DOCKER, TC_HEALTH_WAIT_S.
+set -uo pipefail
+
+TAG="${1:-}"
+[[ "$TAG" =~ ^v[0-9]{4}\.[0-9]{1,2}\.[0-9]+$ ]] || { echo "usage: tc-switch <tag, e.g. v2026.11.4>"; exit 2; }
+DIR="${TC_DIR:-/opt/timelycapsule}"
+read -ra COMPOSE <<< "${TC_COMPOSE:-sudo docker compose}"
+read -ra DOCKER <<< "${TC_DOCKER:-sudo docker}"
+WAIT="${TC_HEALTH_WAIT_S:-120}"
+
+say() { printf '\n== %s\n' "$*"; }
+cd "$DIR" || { echo "REFUSE: cannot cd to $DIR"; exit 2; }
+[ -f .env ] && grep -q '^IMAGE_TAG=' .env || { echo "REFUSE: $DIR/.env has no IMAGE_TAG line"; exit 2; }
+"${DOCKER[@]}" image inspect "timelycapsule-api:$TAG" >/dev/null 2>&1 || { echo "REFUSE: image timelycapsule-api:$TAG is not on this host (run release.sh first)"; exit 2; }
+
+PREV=$(sed -n 's/^IMAGE_TAG=//p' .env | head -1)
+set_tag() { local t="$1" tmp; tmp=$(mktemp "$DIR/.env.XXXXXX") && awk -v t="$t" 'BEGIN{d=0} /^IMAGE_TAG=/{print "IMAGE_TAG=" t; d=1; next} {print} END{if(!d) print "IMAGE_TAG=" t}' .env > "$tmp" && chmod --reference=.env "$tmp" 2>/dev/null; mv "$tmp" .env; }
+
+echo "tc-switch: $PREV -> $TAG"
+echo "Sequence: (1) migrate on its own  (2) only if that succeeds, replace api/worker/scheduler  (3) wait for health."
+echo "If the migration fails nothing is replaced and the current version keeps running."
+
+say "Step 1/3: save .env and select $TAG"
+SAVED=0; [ "$PREV" = "$TAG" ] || { cp -p .env ".env.pre-$TAG" && SAVED=1; }
+set_tag "$TAG"
+
+say "Step 2/3: run the migration alone (docker compose run --rm migrate)"
+if ! "${COMPOSE[@]}" run --rm -T migrate; then
+  set_tag "$PREV"; [ "$SAVED" = 1 ] && rm -f ".env.pre-$TAG"
+  echo
+  echo "MIGRATION FAILED. NOTHING WAS REPLACED: api, worker and scheduler were not touched and are still on $PREV."
+  echo "The migration runs in one transaction, so the database was not partly changed."
+  echo ".env is back to IMAGE_TAG=$PREV. Read the error above, fix the release and try again with a NEW tag."
+  echo "Check the running stack:  ${COMPOSE[*]} ps"
+  exit 10
+fi
+
+say "Step 3/3: migration succeeded; replacing api, worker and scheduler (docker compose up -d)"
+if ! "${COMPOSE[@]}" up -d; then
+  echo
+  echo "up -d FAILED after a successful migration. Inspect with: ${COMPOSE[*]} ps"
+  echo "To go back: cp .env.pre-$TAG .env && ${COMPOSE[*]} up -d    (the migration stays applied; it is compatible with $PREV)"
+  exit 20
+fi
+
+say "Waiting up to ${WAIT}s for the api health check"
+end=$((SECONDS + WAIT)); h=""
+while [ $SECONDS -lt $end ]; do
+  cid=$("${COMPOSE[@]}" ps -q api 2>/dev/null | head -1)
+  [ -n "$cid" ] && h=$("${DOCKER[@]}" inspect -f '{{.State.Health.Status}}' "$cid" 2>/dev/null)
+  [ "$h" = healthy ] && break
+  sleep 3
+done
+if [ "$h" != healthy ]; then
+  echo "api is not healthy after ${WAIT}s (status: ${h:-unknown})."
+  echo "To go back: cp .env.pre-$TAG .env && ${COMPOSE[*]} up -d"
+  exit 30
+fi
+echo
+echo "OK: running $TAG, api healthy. Previous: $PREV (kept as .env.pre-$TAG). Record in RUNBOOK: tag=$TAG."
