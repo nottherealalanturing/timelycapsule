@@ -1,45 +1,73 @@
 # Dynamic routes of the static export. Each has ONE prebuilt shell (placeholder "_");
-# the browser reads the real value from its own address. Cloudflare follows these rules
-# even when a file exists, so real files that a placeholder would swallow come first.
-# scripts/check-static-routing.mjs verifies every file and route. First match wins.
+# the browser reads the real value from its own address.
+#
+# HOW CLOUDFLARE'S EDGE READS THIS FILE (measured on real preview deployments, 2026-12-02;
+# `wrangler dev` does NOT behave this way, which is why the first version passed locally and
+# failed on the edge). The documentation does not state any of it:
+#   1. A rule with no placeholder or splat (a "static" rule) is only honoured while it comes
+#      BEFORE the first rule that has one. After that point it is ignored.
+#   2. Rules with a placeholder or splat are NOT tried in file order. They are tried in ASCII
+#      order of the rule's source text, and the first match wins. So "/x/:a.txt" beats "/x/:id"
+#      (":a" sorts before ":i") but "/x/:id" beats "/x/:id.txt" (a prefix sorts first), and a
+#      splat rule "/x/*" beats "/x/:id" ("*" sorts before ":").
+#   3. A dynamic rule whose destination is its own source is skipped, so it cannot protect a
+#      real file. Only a static rule can (see rule 1).
+#   4. The destination is not rewritten again (no chaining) and html_handling still applies to it.
+# So this file keeps two blocks, in this order: static rules, then dynamic rules in strict
+# ASCII order of their source text. In the dynamic block a placeholder named ":a" marks the
+# narrower rule (".txt", "edit", the preview image) so that it sorts before the general ":id" or
+# ":token" rule next to it. test/redirect-rules.test.ts enforces the order and replays every
+# URL the release check uses; scripts/check-static-routing.mjs checks a real deployment.
+# Do not reorder, rename or add rules without running both.
 
-# --- trailing slashes: 308 to the same address without it ---
-# These must stay above every rewrite. Without them the asset router rewrites
-# /c/TOKEN/ to the shell and then redirects to /c/_, which loses the token.
-# One rule per depth: each placeholder is a single segment, so the destination
-# can never begin with "//" and leave the site.
+# --- 1. static rules: real files that a placeholder rule would otherwise capture ---
+# Must stay above every rule that has a placeholder or a splat. The four "_.txt" lines are the
+# shells' own payloads: the ".txt" rule below would rewrite "/c/_.txt" to itself, the edge skips
+# such a rule, and the general rule would then answer with the HTML shell.
+/c/_.txt /c/_.txt 200
+/capsule/_.txt /capsule/_.txt 200
+/collections/_.txt /collections/_.txt 200
+/try/capsule/_.txt /try/capsule/_.txt 200
+/capsule/new /capsule/new 200
+/capsule/new.txt /capsule/new.txt 200
+/capsule/new/__next._full.txt /capsule/new/__next._full.txt 200
+/capsule/new/__next._tree.txt /capsule/new/__next._tree.txt 200
+/capsule/new/__next.capsule.new.__PAGE__.txt /capsule/new/__next.capsule.new.__PAGE__.txt 200
+/collections/__next._full.txt /collections/__next._full.txt 200
+/collections/__next._tree.txt /collections/__next._tree.txt 200
+/collections/__next.!KGFwcCk.collections.__PAGE__.txt /collections/__next.!KGFwcCk.collections.__PAGE__.txt 200
+
+# --- 2. dynamic rules, in ASCII order of the source text ---
+# Trailing slashes: 308 to the same address without it. Without these the asset router rewrites
+# /c/TOKEN/ to the shell and then redirects to /c/_, which loses the token. One rule per
+# depth: each placeholder is a single segment, so the destination can never begin with "//"
+# and leave the site.
 /:a/ /:a 308
 /:a/:b/ /:a/:b 308
 /:a/:b/:c/ /:a/:b/:c 308
 /:a/:b/:c/:d/ /:a/:b/:c/:d 308
 
-# --- real files that a rule below would otherwise capture ---
-/capsule/new /capsule/new 200
-/capsule/new.txt /capsule/new.txt 200
-/capsule/new/* /capsule/new/:splat 200
-/collections/__next.* /collections/__next.:splat 200
-
-# --- recipient links ---
-# The link preview image's earlier address, which link previews may have kept.
-# It was served under any token. The build fails if the target stops being the
-# image that recipient pages advertise (scripts/write-static-headers.mjs).
-/c/:token/opengraph-image-tvlhpa.png /opengraph-image-y30fs4.png 200
-/c/:token.txt /c/_.txt 200
-/c/:token/* /c/_/:splat 200
+# Recipient links. The ".txt" and image rules use ":a" so they sort before ":token".
+# The image rule is the link preview image's earlier address, which link previews may have
+# kept. It was served under any token. The build fails if the target stops being the image that
+# recipient pages advertise (scripts/write-static-headers.mjs).
+/c/:a.txt /c/_.txt 200
+/c/:a/opengraph-image-tvlhpa.png /opengraph-image-y30fs4.png 200
 /c/:token /c/_ 200
+/c/:token/* /c/_/:splat 200
 
-# --- capsules (edit before detail) ---
-/capsule/:id/edit.txt /capsule/_/edit.txt 200
-/capsule/:id/edit/* /capsule/_/edit/:splat 200
-/capsule/:id/edit /capsule/_/edit 200
-/capsule/:id.txt /capsule/_.txt 200
-/capsule/:id/* /capsule/_/:splat 200
+# Capsules: edit before detail.
+/capsule/:a.txt /capsule/_.txt 200
+/capsule/:a/edit /capsule/_/edit 200
+/capsule/:a/edit.txt /capsule/_/edit.txt 200
+/capsule/:a/edit/* /capsule/_/edit/:splat 200
 /capsule/:id /capsule/_ 200
+/capsule/:id/* /capsule/_/:splat 200
 
-# --- collections and guest capsules ---
-/collections/:id.txt /collections/_.txt 200
-/collections/:id/* /collections/_/:splat 200
+# Collections and guest capsules.
+/collections/:a.txt /collections/_.txt 200
 /collections/:id /collections/_ 200
-/try/capsule/:id.txt /try/capsule/_.txt 200
-/try/capsule/:id/* /try/capsule/_/:splat 200
+/collections/:id/* /collections/_/:splat 200
+/try/capsule/:a.txt /try/capsule/_.txt 200
 /try/capsule/:id /try/capsule/_ 200
+/try/capsule/:id/* /try/capsule/_/:splat 200
