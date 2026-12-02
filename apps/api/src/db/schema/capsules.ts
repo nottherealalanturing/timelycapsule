@@ -76,7 +76,7 @@ export const capsules = pgTable(
     chainDelay: pgInterval('chain_delay'),
     allowDownload: boolean('allow_download').default(true),
     recipientsVisible: boolean('recipients_visible').default(false),
-    announceOnSeal: boolean('announce_on_seal').default(true),
+    announceOnSeal: boolean('announce_on_seal').default(false),
     breakGlass: breakGlassEnum('break_glass').default('disabled'),
     breakGlassRequestedAt: timestamp('break_glass_requested_at', { withTimezone: true }),
     requireRecipientVerification: boolean('require_recipient_verification').default(false),

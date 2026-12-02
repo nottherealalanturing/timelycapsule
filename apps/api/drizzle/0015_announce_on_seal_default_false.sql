@@ -1,0 +1,1 @@
+ALTER TABLE "capsules" ALTER COLUMN "announce_on_seal" SET DEFAULT false;
