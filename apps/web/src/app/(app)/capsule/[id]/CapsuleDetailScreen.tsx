@@ -8,6 +8,9 @@ import { useState } from 'react';
 import { useCorrectedNow } from '../../../../lib/use-corrected-now';
 import { formatAbsoluteDate, horizonPhrase, resolveUnlockDate } from '../../../../lib/waiting';
 import { ApiClientError, capsulesApi, collectionsApi, favoritesApi, mediaApi, recipientsApi, tagsApi } from '../../../../lib/api-client';
+import { ReplacementLink } from '../../../../components/capsule/ReplacementLink';
+import { canReplaceLink } from '../../../../lib/link-recovery';
+import { useAuth } from '../../../../lib/auth-context';
 import { CustodyTerms } from '../../../../components/capsule/CustodyTerms';
 import { LetterRecord } from '../../../../components/capsule/LetterRecord';
 import { appFrame } from '../../../../components/page-frame';
@@ -59,6 +62,7 @@ export default function CapsuleDetailPage() {
   const id = useRouteParam('/capsule/:id');
   const router = useRouter();
   const queryClient = useQueryClient();
+  const { user } = useAuth();
   const { show } = useToast();
   const [extendOpen, setExtendOpen] = useState(false);
   const [withdrawOpen, setWithdrawOpen] = useState(false);
@@ -307,7 +311,12 @@ export default function CapsuleDetailPage() {
                 <span className="text-[length:var(--text-body-s)] text-foreground">
                   {r.displayName || r.email || r.phone}
                 </span>
-                <span className="text-[length:var(--text-caption)] text-secondary">{r.status.replace(/_/g, ' ')}</span>
+                <span className="flex items-baseline gap-3">
+                  <span className="text-[length:var(--text-caption)] text-secondary">{r.status.replace(/_/g, ' ')}</span>
+                  {capsule && canReplaceLink(capsule, r) ? (
+                    <ReplacementLink capsule={capsule} recipient={r} senderName={user?.displayName ?? 'Someone'} />
+                  ) : null}
+                </span>
               </li>
             ))}
           </ul>

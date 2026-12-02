@@ -21,11 +21,19 @@ export function SharePanel({
   items,
   senderName,
   onDone,
+  title = 'Give them their link',
+  description = 'Sealed. Nobody can open it until they have their own link.',
+  intro = 'The link holds the key to what you wrote. It stays in this browser: we never see it, so we cannot send it for you and we cannot show it again after you leave this step. Send each link yourself, to the right person.',
+  doneLabel = 'I have the links',
 }: {
   open: boolean;
   items: ShareItem[];
   senderName: string;
   onDone: () => void;
+  title?: string;
+  description?: string;
+  intro?: string;
+  doneLabel?: string;
 }) {
   const native = typeof navigator !== 'undefined' && shareCapability(navigator) === 'native';
   const [notes, setNotes] = useState<Record<string, string>>({});
@@ -58,15 +66,12 @@ export function SharePanel({
       open={open}
       // Escape or a click outside must not end this step: the links cannot be shown again. Only the button does.
       onOpenChange={() => {}}
-      title="Give them their link"
-      description="Sealed. Nobody can open it until they have their own link."
+      title={title}
+      description={description}
       width="md"
     >
       <div className="flex flex-col gap-4" data-testid="share-panel">
-        <p className="text-[length:var(--text-body-s)] text-secondary">
-          The link holds the key to what you wrote. It stays in this browser: we never see it, so we cannot send it for you
-          and we cannot show it again after you leave this step. Send each link yourself, to the right person.
-        </p>
+        <p className="text-[length:var(--text-body-s)] text-secondary">{intro}</p>
         {!native ? (
           <p className="text-[length:var(--text-body-s)] text-secondary" data-testid="share-fallback-note">
             This browser cannot open a share sheet, so copy the link or use your own email app.
@@ -111,7 +116,7 @@ export function SharePanel({
           ))}
         </ul>
         <div className="flex justify-end">
-          <Button onClick={onDone}>I have the links</Button>
+          <Button onClick={onDone}>{doneLabel}</Button>
         </div>
       </div>
     </Dialog>

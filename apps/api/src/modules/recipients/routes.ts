@@ -6,7 +6,15 @@ import { idempotency } from '../../middleware/idempotency.js';
 import { rateLimit } from '../../middleware/rate-limit.js';
 import { validate } from '../../middleware/validate.js';
 import { requireAuth } from '../auth/index.js';
-import { createRecipient, deleteRecipient, listRecipients, patchRecipient, resendInvite, sendAnnounce } from './service.js';
+import {
+  createRecipient,
+  deleteRecipient,
+  listRecipients,
+  patchRecipient,
+  replaceRecipientLink,
+  resendInvite,
+  sendAnnounce,
+} from './service.js';
 
 const IdParamSchema = z.object({ id: z.string().uuid() });
 const RecipientParamsSchema = z.object({ id: z.string().uuid(), rid: z.string().uuid() });
@@ -61,6 +69,23 @@ export function recipientsRouter(db: Database): Router {
       try {
         await deleteRecipient(db, req.user!.id, req.params.id as string, req.params.rid as string);
         res.status(204).end();
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  // F1 Phase 0b. Deliberately NO idempotency middleware: it would store the response, and the response holds
+  // the one-time token. The limit is tight on purpose: each call invalidates the recipient's previous link.
+  router.post(
+    '/capsules/:id/recipients/:rid/new-link',
+    rateLimit({ windowMs: 15 * 60 * 1000, max: 20, keyFn: (r) => r.user?.id ?? (r.ip ?? 'unknown') }),
+    validate({ params: RecipientParamsSchema }),
+    async (req, res, next) => {
+      try {
+        const accessToken = await replaceRecipientLink(db, req.user!.id, req.params.id as string, req.params.rid as string);
+        res.setHeader('Cache-Control', 'no-store');
+        res.status(201).json({ accessToken });
       } catch (err) {
         next(err);
       }
