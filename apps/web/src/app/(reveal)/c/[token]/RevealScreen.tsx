@@ -4,7 +4,9 @@ import { decodeCapsuleKeyFromLink, decryptBytes, fromBase64Url } from '@tc/crypt
 import { Button, DualClock, Hallmark, MeridianApproach, formatDuration } from '@tc/ui-web';
 import { useEffect, useState } from 'react';
 import type { RevealResponse } from '@tc/contracts';
-import { ApiClientError, revealApi } from '../../../../lib/api-client';
+import { revealApi } from '../../../../lib/api-client';
+import { clearIdentityProof, loadIdentityProof, saveIdentityProof } from '../../../../lib/identity-proof-store';
+import { loadReveal } from '../../../../lib/reveal-session';
 import { useCorrectedNow } from '../../../../lib/use-corrected-now';
 import { formatAbsoluteDate, horizonPhrase } from '../../../../lib/waiting';
 import { SealStampsRow } from '../../../../components/reveal/SealStampsRow';
@@ -14,7 +16,7 @@ import { IdentityGate } from '../../../../components/reveal/IdentityGate';
 import { RevealCeremony } from '../../../../components/reveal/RevealCeremony';
 import { useRouteParam } from '../../../../lib/use-route-param';
 
-type PageState = 'loading' | 'locked' | 'unlocked' | 'withdrawn' | 'expired' | '404' | 'rate-limited';
+type PageState = 'loading' | 'locked' | 'unlocked' | 'withdrawn' | 'expired' | '404' | 'rate-limited' | 'identity-needed';
 
 /**
  * Terminal states on the recipient path.
@@ -282,24 +284,52 @@ export default function RevealPage() {
   // which `07 §VI.3` forbids outright.
   const [decryptFailed, setDecryptFailed] = useState(false);
 
+  // A proof kept by an earlier load of this tab (sessionStorage) is restored before the first
+  // request, so a refresh does not send the recipient back through the emailed code. Expired,
+  // malformed or other-link proofs are removed by `loadIdentityProof`.
+  const [proofRestored, setProofRestored] = useState(false);
+  useEffect(() => {
+    if (!token) return;
+    const timer = setTimeout(() => {
+      const kept = loadIdentityProof(token);
+      if (kept) setIdentityGate(kept);
+      setProofRestored(true);
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [token]);
+
+  function acceptIdentityGate(gateToken: string) {
+    saveIdentityProof(token, gateToken);
+    setIdentityGate(gateToken);
+  }
+
   async function load() {
-    try {
-      const res = await revealApi.get(token, {
-        placeGate: placeGate ?? undefined,
-        identityGate: identityGate ?? undefined,
-      });
-      setData(res);
-      setState(res.status as PageState);
-    } catch (err) {
-      setState(err instanceof ApiClientError && err.status === 429 ? 'rate-limited' : '404');
+    const outcome = await loadReveal(
+      token,
+      { placeGate: placeGate ?? undefined, identityGate: identityGate ?? undefined },
+      revealApi.get,
+    );
+    if (outcome.kind === 'loaded') {
+      setData(outcome.response);
+      setState(outcome.response.status as PageState);
+      return;
     }
+    if (outcome.kind === 'identity-needed') {
+      // The server wants a proof we do not have or that it refused: drop ours and ask again.
+      clearIdentityProof();
+      setIdentityGate(null);
+      setState('identity-needed');
+      return;
+    }
+    setState(outcome.kind === 'rate-limited' ? 'rate-limited' : '404');
   }
 
   useEffect(() => {
+    if (!proofRestored) return;
     const timer = setTimeout(() => void load(), 0);
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- re-run only when gates advance, not on every render
-  }, [placeGate, identityGate]);
+  }, [proofRestored, placeGate, identityGate]);
 
   // At T-0 the page flips live into the reveal without a manual refresh.
   useEffect(() => {
@@ -364,6 +394,19 @@ export default function RevealPage() {
     );
   }
 
+  if (state === 'identity-needed') {
+    // The capsule is open; this recipient has to prove who they are first. Asking sends nothing:
+    // the code is only emailed when they press the button.
+    return (
+      <main className="mx-auto flex min-h-screen max-w-xl flex-col justify-center gap-6 px-6 py-16">
+        <header className="flex items-start justify-between gap-4 border-b border-[var(--color-rule)] pb-4">
+          <Hallmark>TimelyCapsule</Hallmark>
+        </header>
+        <IdentityGate token={token} onSatisfied={acceptIdentityGate} />
+      </main>
+    );
+  }
+
   if (state === '404') {
     return (
       <SystemPage
@@ -422,7 +465,7 @@ export default function RevealPage() {
         token={token}
         data={data}
         onPlaceGate={(gateToken) => setPlaceGate(gateToken)}
-        onIdentityGate={(gateToken) => setIdentityGate(gateToken)}
+        onIdentityGate={acceptIdentityGate}
       />
     );
   }
@@ -431,7 +474,7 @@ export default function RevealPage() {
     if (data.requireIdentityVerification && !data.identityVerified && !identityGate) {
       return (
         <main className="flex min-h-screen flex-col items-center justify-center gap-6 px-6 text-center">
-          <IdentityGate token={token} onSatisfied={(gateToken) => setIdentityGate(gateToken)} />
+          <IdentityGate token={token} onSatisfied={acceptIdentityGate} />
         </main>
       );
     }

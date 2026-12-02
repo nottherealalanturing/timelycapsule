@@ -51,7 +51,7 @@ const ABSOLUTE_URL = /\b(?:blob:)?https?:\/\/[^\s"'<>\\`]+/gi;
 // A path starting at a word boundary: "/c/abc#k=…", "GET /v1/r/abc?x=1".
 const RELATIVE_PATH = /(^|[\s"'=(:,])(\/(?!\/)[A-Za-z0-9_\-.~%/[\]]*(?:[?#][^\s"'<>\\`)]*)?)/g;
 const SECRET_PARAM =
-  /(^|[#?&;\s"',{])(k|key|token|guestToken|idToken|accessToken|refreshToken|recoveryCode|password|credential|code|signature|X-Amz-[A-Za-z0-9-]+)(=|%3D)[^&\s"'<>#]+/gi;
+  /(^|[#?&;\s"',{])(k|key|token|guestToken|idToken|accessToken|refreshToken|identityGate|placeGate|gateToken|recoveryCode|password|credential|code|signature|X-Amz-[A-Za-z0-9-]+)(=|%3D)[^&\s"'<>#]+/gi;
 const BEARER = /\bBearer\s+[A-Za-z0-9._~+/=-]+/gi;
 const JWT = /\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g;
 const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;

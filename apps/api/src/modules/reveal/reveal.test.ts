@@ -1,12 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import request from 'supertest';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import '../../env.js';
 import { createApp } from '../../app.js';
 import { db, pool } from '../../db/client.js';
 import { capsuleRecipients, capsules, notifications, recipientOtpCodes, users } from '../../db/schema/index.js';
 import { generateAccessToken, hashAccessToken } from '../recipients/index.js';
+import { issueGateToken } from './gate-token.js';
 
 const app = createApp(db);
 const trackedUserIds: string[] = [];
@@ -153,6 +154,55 @@ describe('reveal module (T-15)', () => {
     const wrong = await request(app).post(`/v1/r/${rawToken}/verify`).send({ code: '000000' });
     expect(wrong.status).toBe(400);
     void otpRow;
+  });
+
+  describe('identity proof stays enforced on an open capsule', () => {
+    afterEach(() => vi.useRealTimers());
+
+    it('refuses with 403 seal_not_satisfied (identity) when no proof is sent, even for a verified recipient', async () => {
+      const { recipient, rawToken } = await createRecipientCapsule({ state: 'unlocked', requireRecipientVerification: true });
+      // Verified earlier is not a substitute for a proof on this request.
+      await db.update(capsuleRecipients).set({ verifiedAt: new Date() }).where(eq(capsuleRecipients.id, recipient.id));
+
+      const res = await request(app).get(`/v1/r/${rawToken}`);
+      expect(res.status).toBe(403);
+      expect(res.body.error.code).toBe('seal_not_satisfied');
+      // The web client branches on this to show the verification prompt instead of "No capsule".
+      expect(res.body.error.details).toEqual({ sealType: 'identity' });
+      expect(JSON.stringify(res.body)).not.toContain(rawToken);
+      expect(res.body.contentDocEnc).toBeUndefined();
+
+      const [row] = await db.select().from(capsuleRecipients).where(eq(capsuleRecipients.id, recipient.id));
+      expect(row?.status).toBe('added'); // nothing was opened or recorded
+      expect(row?.firstOpenedAt).toBeNull();
+    });
+
+    it('refuses garbage, another recipient’s proof, a place-seal proof and an expired proof; accepts a valid one', async () => {
+      const a = await createRecipientCapsule({ state: 'unlocked', requireRecipientVerification: true });
+      const b = await createRecipientCapsule({ state: 'unlocked', requireRecipientVerification: true });
+      const get = (token: string, gate: string) => request(app).get(`/v1/r/${token}`).query({ identityGate: gate });
+
+      expect((await get(a.rawToken, 'not-a-proof')).status).toBe(403);
+      expect((await get(a.rawToken, 'AAAA.BBBB')).status).toBe(403);
+      expect((await get(a.rawToken, issueGateToken(b.recipient.id, 'identity'))).status).toBe(403);
+      expect((await get(a.rawToken, issueGateToken(a.recipient.id, 'place'))).status).toBe(403);
+
+      const proof = issueGateToken(a.recipient.id, 'identity');
+      vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 61 * 60 * 1000 });
+      expect((await get(a.rawToken, proof)).status).toBe(403); // the server's one hour has passed
+      vi.useRealTimers();
+
+      const ok = await get(a.rawToken, proof);
+      expect(ok.status).toBe(200);
+      expect(ok.body.status).toBe('unlocked');
+    });
+
+    it('an unknown or truncated token is still a plain 404 with no details', async () => {
+      const { rawToken } = await createRecipientCapsule({ state: 'unlocked', requireRecipientVerification: true });
+      const res = await request(app).get(`/v1/r/${rawToken.slice(0, 18)}`);
+      expect(res.status).toBe(404);
+      expect(res.body.error.details).toBeUndefined();
+    });
   });
 
   it('report: writes an audit event without requiring auth', async () => {

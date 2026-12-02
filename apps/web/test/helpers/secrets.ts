@@ -4,6 +4,8 @@ export const FAKE = {
   recipientToken: 'FAKETOKEN7ABCDEFGHJKMNPQ23',
   resetToken: 'fakeResetToken_AbC123dEf456GhI789jKl012MnO345pQr',
   guestToken: 'fakeGuestToken-Zz99Yy88Xx77Ww66Vv55Uu44Tt33',
+  identityGate:
+    'ZmFrZS1yZWNpcGllbnQtaWQ6aWRlbnRpdHk6MTc5NjAwMDAwMDAwMA.fakeGateSignature-AbC123dEf456GhI789jKl012MnO345',
   signature: 'deadbeefcafe0123456789deadbeefcafe0123456789deadbeefcafe01234567',
 };
 export const ORIGIN = 'https://timelycapsule.com';
