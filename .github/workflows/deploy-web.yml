@@ -38,11 +38,9 @@ jobs:
         working-directory: apps/web
         env:
           # API, site and Google values come from the committed apps/web/.env.production.
-          # (An unset `vars.*` would arrive as an empty string and override it.)
-          TC_TELEMETRY: ${{ vars.TC_TELEMETRY }}
-          NEXT_PUBLIC_POSTHOG_KEY: ${{ vars.NEXT_PUBLIC_POSTHOG_KEY }}
-          NEXT_PUBLIC_POSTHOG_HOST: ${{ vars.NEXT_PUBLIC_POSTHOG_HOST }}
-          NEXT_PUBLIC_SENTRY_DSN: ${{ vars.NEXT_PUBLIC_SENTRY_DSN }}
+          # Telemetry stays OFF (apps/web/BUILD.md, "Turning telemetry back on"): stated here, not read from repo
+          # variables, and no PostHog key or Sentry DSN is passed, so a stray variable cannot compile one in.
+          TC_TELEMETRY: 'off'
         run: pnpm run build
 
       - name: Check the bundle is a production build
