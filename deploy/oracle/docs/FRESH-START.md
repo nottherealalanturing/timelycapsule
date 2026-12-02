@@ -26,16 +26,11 @@ Needs the three application services stopped for a few minutes (a database with 
    ssh tc-app-wg 'cd /opt/timelycapsule && sudo docker compose stop api worker scheduler && sudo docker compose ps -a --format "{{.Service}} {{.State}}"'
    ```
    Expect api, worker, scheduler `exited`, caddy `running`.
-4. **Swap the databases** on tc-db. The first query must return 0 (no connections); stop if it does not. Dated legacy name: `timelycapsule_legacy_20261202`.
+4. **Swap the databases** on tc-db with `fresh-swap.sh` (this folder). It refuses unless nobody is connected and the legacy name is free, renames `timelycapsule` to `timelycapsule_legacy_20261202`, sets `ALLOW_CONNECTIONS false` on it, creates an empty `timelycapsule` owned by `tc_app`, and prints both rows. Nothing is dropped.
    ```bash
-   ssh tc-db-wg 'P() { sudo docker exec tc-postgres psql -U tc_admin -d postgres -X -v ON_ERROR_STOP=1 -At -c "$1"; }
-   [ "$(P "select count(*) from pg_stat_activity where datname=$$timelycapsule$$")" = 0 ] || { echo STOP: connections still open; exit 1; }
-   P "ALTER DATABASE timelycapsule RENAME TO timelycapsule_legacy_20261202"
-   P "ALTER DATABASE timelycapsule_legacy_20261202 ALLOW_CONNECTIONS false"
-   P "CREATE DATABASE timelycapsule OWNER tc_app TEMPLATE template0 ENCODING $$UTF8$$ LC_COLLATE $$en_US.utf8$$ LC_CTYPE $$en_US.utf8$$"
-   P "select datname, pg_get_userbyid(datdba), oid from pg_database where datname like $$timelycapsule%$$ order by oid"' </dev/null
+   ssh tc-db-wg 'bash -s' < deploy/oracle/docs/fresh-swap.sh
    ```
-   Expect two rows: `timelycapsule_legacy_20261202 | tc_app | 16384` and `timelycapsule | tc_app | <new oid, different>`.
+   Expect `timelycapsule_legacy_20261202 | tc_app | 16384` and `timelycapsule | tc_app | <a different oid>`. (Tested locally on a scratch database: success, refusal when the legacy name exists, refusal while a connection is open, and the legacy database rejects connections.)
 5. **Hard gate: prove the target is empty, before anything migrates** (same command as step 1). Required output: `"db":"timelycapsule"`, `"usr":"tc_app"`, `oid` **not 16384**, `"tables":0`, `"has_drizzle":false`, `"migrations":0`. If any differs, do not continue.
 6. **Migrate from empty and start the new release** (migration alone first, services only if it succeeds), inside tmux:
    ```bash
