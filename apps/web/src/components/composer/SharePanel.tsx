@@ -56,9 +56,8 @@ export function SharePanel({
   return (
     <Dialog
       open={open}
-      onOpenChange={(next) => {
-        if (!next) onDone();
-      }}
+      // Escape or a click outside must not end this step: the links cannot be shown again. Only the button does.
+      onOpenChange={() => {}}
       title="Give them their link"
       description="Sealed. Nobody can open it until they have their own link."
       width="md"
