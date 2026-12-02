@@ -4,8 +4,19 @@ name: Deploy Web
 # just deploying apps/web to Cloudflare as static assets (no Worker script)
 # instead of the API to the VM.
 # Production web deploy is MANUAL (Run workflow) while the API moves to Oracle: a merge to main must not publish the site by itself.
+# Two manual steps, so that nothing reaches production traffic before the preview has been checked:
+#   1. Run it with `promote_version` empty: builds, runs the production-bundle gate, uploads a Worker VERSION
+#      (no production traffic moves), then checks the preview URL and prints the Version ID.
+#   2. Run it again with that Version ID: sends that exact version to 100%. Nothing is rebuilt.
+# `wrangler deploy` is deliberately not used: with apps/web/open-next.config.ts present, wrangler hands `deploy`
+# to OpenNext (which this static-only site does not use) and fails. `versions upload/deploy` do not do that.
 on:
   workflow_dispatch:
+    inputs:
+      promote_version:
+        description: 'Empty = build and upload a version only (no production traffic). To go live, paste the Version ID printed by that run.'
+        required: false
+        default: ''
 
 concurrency:
   group: deploy-web-production
@@ -35,6 +46,7 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Build the static website
+        if: inputs.promote_version == ''
         working-directory: apps/web
         env:
           # API, site and Google values come from the committed apps/web/.env.production.
@@ -44,13 +56,50 @@ jobs:
         run: pnpm run build
 
       - name: Check the bundle is a production build
+        if: inputs.promote_version == ''
         working-directory: apps/web
         run: node scripts/assert-production-build.mjs
 
-      - name: Deploy static assets to Cloudflare
-        uses: cloudflare/wrangler-action@v3
-        with:
-          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          workingDirectory: apps/web
-          command: deploy
+      - name: Upload a version (no production traffic)
+        id: upload
+        if: inputs.promote_version == ''
+        working-directory: apps/web
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          NO_COLOR: '1'
+        run: |
+          set -o pipefail
+          pnpm exec wrangler versions upload --tag "web-${GITHUB_SHA::7}" --message "web ${GITHUB_SHA::7} from main, telemetry off" 2>&1 | tee "$RUNNER_TEMP/upload.log"
+          VID=$(sed -nE 's/.*Worker Version ID: ([0-9a-f-]{36}).*/\1/p' "$RUNNER_TEMP/upload.log" | head -1)
+          URL=$(sed -nE 's/.*Version Preview URL: (https:\/\/[^ ]+).*/\1/p' "$RUNNER_TEMP/upload.log" | head -1)
+          [ -n "$VID" ] && [ -n "$URL" ] || { echo "::error::could not read the Version ID and preview URL from wrangler's output"; exit 1; }
+          echo "version=$VID" >> "$GITHUB_OUTPUT"
+          echo "url=$URL" >> "$GITHUB_OUTPUT"
+
+      - name: Check the preview before anything goes live
+        if: inputs.promote_version == ''
+        working-directory: apps/web
+        env:
+          URL: ${{ steps.upload.outputs.url }}
+        run: |
+          node scripts/check-static-routing.mjs "$URL"
+          ! curl -sI "$URL/" | grep -i '^x-opennext'
+          {
+            echo "### Version uploaded, production traffic unchanged"
+            echo "- Version ID: \`${{ steps.upload.outputs.version }}\`"
+            echo "- Preview: ${URL}"
+            echo "- To go live: run **Deploy Web** again with \`promote_version\` = that Version ID."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Send the verified version to production
+        if: inputs.promote_version != ''
+        working-directory: apps/web
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          NO_COLOR: '1'
+          VERSION: ${{ inputs.promote_version }}
+        run: |
+          [[ "$VERSION" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || { echo "::error::promote_version must be a Worker Version ID (UUID)"; exit 1; }
+          pnpm exec wrangler versions deploy "$VERSION@100%" --yes --message "promote $VERSION"
