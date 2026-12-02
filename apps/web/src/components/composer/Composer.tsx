@@ -17,6 +17,7 @@ import { SealMovement } from './v2/SealMovement';
 import { ACCOUNT_CAPABILITIES } from './v2/capabilities';
 import { useEnclosures } from './v2/use-enclosures';
 import { SealCeremony } from './SealCeremony';
+import { SharePanel, type ShareItem } from './SharePanel';
 import { firstCompletenessBlocker } from './completeness';
 import { describeSealFailure, type SealProblem } from './v2/seal-errors';
 import { describeScheduleProblem, selectedInstant } from './v2/schedule-validity';
@@ -134,6 +135,8 @@ export function Composer({ capsuleId, initialRecipient }: { capsuleId: string; i
   );
   const [ceremonyOpen, setCeremonyOpen] = useState(false);
   const [sealing, setSealing] = useState(false);
+  const [shareItems, setShareItems] = useState<ShareItem[]>([]);
+  const [shareOpen, setShareOpen] = useState(false);
   const [sealProblem, setSealProblem] = useState<SealProblem | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const openedFiredRef = useRef(false);
@@ -173,8 +176,12 @@ export function Composer({ capsuleId, initialRecipient }: { capsuleId: string; i
       // Only now — right after seal succeeds — does "something is waiting" become true.
       // The link is built from the capsule key still held in this session's memory; the
       // server never sees it (T-14 decisions log).
+      // Built before any announce call, which discards the one-time tokens. Browser-only: no request.
+      const shareLinks = draft.buildShareLinks();
+      let needsHandOver = true;
       if (draft.capsule?.announceOnSeal) {
         const result = await draft.sendAnnounceToAll(capsuleId);
+        needsHandOver = result.failedRecipientIds.length > 0;
         // Sealing succeeded regardless — the capsule *will* deliver on
         // schedule either way (hard rule: delivery never depends on this
         // email). What can genuinely fail here is only the early heads-up,
@@ -183,6 +190,14 @@ export function Composer({ capsuleId, initialRecipient }: { capsuleId: string; i
           announceFailureRef.current = { failed: result.failedRecipientIds.length, total: result.total };
         }
       }
+      setShareItems(
+        needsHandOver
+          ? shareLinks.map((l) => {
+              const r = recipients.find((x) => x.id === l.recipientId);
+              return { ...l, label: r?.displayName || r?.email || 'Recipient' };
+            })
+          : [],
+      );
       setCeremonyOpen(true);
     } catch (error) {
       // Named on the surface instead of a generic toast — an upload still in
@@ -211,6 +226,19 @@ export function Composer({ capsuleId, initialRecipient }: { capsuleId: string; i
       });
     }
 
+    // Recipients who were not emailed a link need the owner to hand it over before leaving.
+    if (shareItems.length > 0) {
+      setCeremonyOpen(false);
+      setShareOpen(true);
+      return;
+    }
+    router.push('/home');
+  }
+
+  function handleShareDone() {
+    draft.forgetShareTokens(capsuleId);
+    setShareOpen(false);
+    setShareItems([]);
     router.push('/home');
   }
 
@@ -348,6 +376,7 @@ export function Composer({ capsuleId, initialRecipient }: { capsuleId: string; i
       </main>
 
       <SealCeremony open={ceremonyOpen} onDone={handleCeremonyDone} />
+      <SharePanel open={shareOpen} items={shareItems} senderName={user?.displayName ?? 'Someone'} onDone={handleShareDone} />
     </div>
   );
 }

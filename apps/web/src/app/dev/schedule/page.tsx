@@ -116,6 +116,8 @@ function ComposerHarnessInner() {
     wrapForPassphrase: async () => 'wrapped',
     registerRecipientToken: () => {},
     sendAnnounceToAll: async () => ({ total: 0, succeeded: 0, failedRecipientIds: [] }),
+    buildShareLinks: () => [],
+    forgetShareTokens: () => {},
   };
 
   const capabilities = asGuest ? GUEST_CAPABILITIES : ACCOUNT_CAPABILITIES;
