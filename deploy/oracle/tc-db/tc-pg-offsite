@@ -5,8 +5,9 @@
 #    offline by the owner, so a compromised tc-db cannot decrypt old uploads).
 #  - Transport: rclone (Docker image, pinned) over HTTPS via the tc-app NAT.
 #  - Credentials: /etc/tc-postgres/b2.env (root 0600): B2_KEY_ID, B2_APP_KEY, B2_BUCKET.
-#  - Never deletes anything and its key cannot: retention is enforced server-side by a
-#    B2 bucket lifecycle rule on the oracle/ prefix (see remediation-plan.md, B2 retention).
+#  - This script never deletes anything. Retention is meant to be a B2 bucket lifecycle rule on the
+#    oracle/ prefix (docs/RESTORE.md section 2). Create the key without delete or bucket-setting
+#    rights (docs/B2-SETUP.md): the script needs only to list and write.
 #  - Verifies: local sha256, remote existence and byte size, and records a marker
 #    the health watch can age-check. Exit non-zero on any failure.
 set -euo pipefail

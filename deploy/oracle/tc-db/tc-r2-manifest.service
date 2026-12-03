@@ -1,0 +1,11 @@
+[Unit]
+Description=TimelyCapsule weekly R2 media INVENTORY (encrypted manifest to Backblaze B2; not a media backup)
+After=tc-postgres.service network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+Environment=RCLONE_IMAGE=rclone/rclone@sha256:7cbeec24a44f206067597c0368be4de90ae19a64d5113c7d1938bd737a81e466
+ExecStart=/usr/local/sbin/tc-r2-manifest
+TimeoutStartSec=900
+Nice=10

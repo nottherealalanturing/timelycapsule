@@ -1,0 +1,10 @@
+[Unit]
+Description=Weekly encrypted R2 inventory manifest (Sundays, after the nightly dump and off-site upload)
+
+[Timer]
+OnCalendar=Sun *-*-* 04:15:00 UTC
+Persistent=true
+RandomizedDelaySec=300
+
+[Install]
+WantedBy=timers.target

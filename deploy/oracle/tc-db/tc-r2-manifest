@@ -1,0 +1,273 @@
+#!/usr/bin/env python3
+"""tc-r2-manifest: weekly encrypted INVENTORY of the production R2 media bucket (tc-media-prod).
+
+THIS IS AN INVENTORY, NOT A BACKUP OF MEDIA. It records which objects exist (key, size, last-modified, ETag)
+so that loss or unexpected deletion is detectable and the media records in PostgreSQL can be cross-checked.
+It holds no media bytes, so it cannot restore a lost or damaged object.
+
+What it does (all read-only toward R2 and the database):
+  1. Lists the bucket with the S3 ListObjectsV2 API (HTTP GET only; no object is downloaded, written or deleted).
+     Credentials: /etc/tc-postgres/r2-ro.env, an R2 token with "Object Read only" on that bucket.
+  2. Reads the media records from PostgreSQL in a read-only session (default_transaction_read_only=on)
+     and compares: MISSING = a ready, unreleased record whose object is not in R2; UNEXPECTED = an R2 object no
+     record refers to; SIZE MISMATCH = a ready object whose size differs from the record.
+  3. Writes <UTC>.jsonl.gz (header, one line per object sorted by key, a comparison line), encrypts it with age
+     to the public recipient in /etc/tc-postgres/age-recipient.txt, and uploads it with rclone to
+     B2:<bucket>/oracle/r2-manifest/ using /etc/tc-postgres/b2.env (new name every run: never overwrites or deletes).
+  4. Verifies the remote object exists with the expected size, then writes the success marker.
+
+Object keys contain capsule and user identifiers, so only the ENCRYPTED file leaves the host and this program
+prints counts, never keys, credentials or file contents.
+
+Exit codes: 0 ok; 2 configuration missing; 3 R2 listing failed; 4 database read failed; 5 encrypt/upload/verify failed;
+            7 uploaded, but the comparison found missing objects (needs a human).
+Usage: tc-r2-manifest [--dry-run]      --dry-run lists and compares only (no age, no B2, no files written).
+"""
+import datetime
+import gzip
+import hashlib
+import hmac
+import json
+import os
+import subprocess
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
+
+FORMAT = "tc-r2-manifest/1"
+R2_ENV = "/etc/tc-postgres/r2-ro.env"
+B2_ENV = "/etc/tc-postgres/b2.env"
+RECIPIENT = "/etc/tc-postgres/age-recipient.txt"
+STATE = "/var/lib/tc-offsite"
+PREFIX = "oracle/r2-manifest"
+S3_NS = "{http://s3.amazonaws.com/doc/2006-03-01/}"
+
+DB_SQL = """
+select 'object', storage_key, coalesce(size_bytes, -1), status::text, (released_at is not null)::text
+  from media_items where storage_key is not null
+union all
+select 'derived', k, -1, status::text, (released_at is not null)::text
+  from media_items m, unnest(array[m.thumb_key, m.preview_key]) k where k is not null
+union all
+select 'prefix', hls_key, -1, status::text, (released_at is not null)::text
+  from media_items where hls_key is not null
+union all
+select 'avatar', avatar_key, -1, 'ready', 'false' from users where avatar_key is not null
+"""
+
+
+class Fail(Exception):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
+# ---------------------------------------------------------------- AWS Signature Version 4 (GET only)
+def _hmac(key, msg):
+    return hmac.new(key, msg.encode(), hashlib.sha256).digest()
+
+
+def sigv4_headers(host, path, query, access_key, secret_key, now, region="auto", service="s3", extra_headers=None):
+    """Headers for a bodiless GET. `query` is a list of (name, value). Returns the headers to send."""
+    amz_date = now.strftime("%Y%m%dT%H%M%SZ")
+    day = amz_date[:8]
+    payload_hash = hashlib.sha256(b"").hexdigest()
+    headers = {"host": host, "x-amz-content-sha256": payload_hash, "x-amz-date": amz_date}
+    for k, v in (extra_headers or {}).items():
+        headers[k.lower()] = v.strip()
+    names = sorted(headers)
+    canonical_headers = "".join(f"{n}:{headers[n]}\n" for n in names)
+    signed = ";".join(names)
+    enc = lambda s: urllib.parse.quote(s, safe="-_.~")
+    canonical_query = "&".join(f"{enc(k)}={enc(v)}" for k, v in sorted(query))
+    canonical_path = urllib.parse.quote(path, safe="/-_.~")
+    canonical = "\n".join(["GET", canonical_path, canonical_query, canonical_headers, signed, payload_hash])
+    scope = f"{day}/{region}/{service}/aws4_request"
+    to_sign = "\n".join(["AWS4-HMAC-SHA256", amz_date, scope, hashlib.sha256(canonical.encode()).hexdigest()])
+    k = _hmac(_hmac(_hmac(_hmac(("AWS4" + secret_key).encode(), day), region), service), "aws4_request")
+    signature = hmac.new(k, to_sign.encode(), hashlib.sha256).hexdigest()
+    out = dict(headers)
+    out["authorization"] = f"AWS4-HMAC-SHA256 Credential={access_key}/{scope}, SignedHeaders={signed}, Signature={signature}"
+    return out
+
+
+# ---------------------------------------------------------------- R2 listing
+def list_objects(endpoint, bucket, access_key, secret_key, urlopen=urllib.request.urlopen, now=None):
+    """Every object in the bucket as dicts: key, size, lastModified, etag. Only HTTP GET is ever issued."""
+    parsed = urllib.parse.urlparse(endpoint)
+    host = parsed.netloc
+    out, token = [], None
+    while True:
+        query = [("list-type", "2"), ("max-keys", "1000")]
+        if token:
+            query.append(("continuation-token", token))
+        t = now() if now else datetime.datetime.now(datetime.timezone.utc)
+        headers = sigv4_headers(host, f"/{bucket}", query, access_key, secret_key, t)
+        qs = "&".join(f"{urllib.parse.quote(k, safe='-_.~')}={urllib.parse.quote(v, safe='-_.~')}" for k, v in query)
+        req = urllib.request.Request(f"{parsed.scheme}://{host}/{bucket}?{qs}", headers=headers, method="GET")
+        try:
+            with urlopen(req, timeout=60) as resp:
+                body = resp.read()
+        except urllib.error.HTTPError as e:
+            raise Fail(3, f"R2 listing failed: HTTP {e.code}")
+        except Exception as e:  # network
+            raise Fail(3, f"R2 listing failed: {type(e).__name__}")
+        try:
+            root = ET.fromstring(body)
+        except ET.ParseError:
+            raise Fail(3, "R2 listing failed: unreadable response")
+        for c in root.findall(f"{S3_NS}Contents") or root.findall("Contents"):
+            g = lambda n: (c.findtext(f"{S3_NS}{n}") if c.find(f"{S3_NS}{n}") is not None else c.findtext(n)) or ""
+            out.append({"key": g("Key"), "size": int(g("Size") or 0), "lastModified": g("LastModified"), "etag": g("ETag").strip('"')})
+        trunc = (root.findtext(f"{S3_NS}IsTruncated") or root.findtext("IsTruncated") or "").lower() == "true"
+        token = root.findtext(f"{S3_NS}NextContinuationToken") or root.findtext("NextContinuationToken")
+        if not trunc or not token:
+            break
+    out.sort(key=lambda o: o["key"])
+    return out
+
+
+# ---------------------------------------------------------------- database cross-check
+def read_expected(runner=subprocess.run, container="tc-postgres", db="timelycapsule", admin="tc_admin"):
+    cmd = ["docker", "exec", "-i", "-e", "PGOPTIONS=-c default_transaction_read_only=on", container,
+           "psql", "-U", admin, "-d", db, "-At", "-F", "\t", "-v", "ON_ERROR_STOP=1", "-c", DB_SQL]
+    r = runner(cmd, capture_output=True, text=True, timeout=120)
+    if r.returncode != 0:
+        raise Fail(4, "database read failed")  # stderr may quote values: never echoed
+    rows = []
+    for line in r.stdout.splitlines():
+        p = line.split("\t")
+        if len(p) == 5 and p[1]:
+            rows.append({"kind": p[0], "key": p[1], "size": int(p[2]), "status": p[3], "released": p[4] == "true"})
+    return rows
+
+
+def compare(rows, listed):
+    have = {o["key"]: o for o in listed}
+    known = {r["key"] for r in rows if r["kind"] != "prefix"}
+    prefixes = [r["key"] for r in rows if r["kind"] == "prefix"]
+    missing, size_mismatch = [], []
+    for r in rows:
+        if r["status"] != "ready" or r["released"]:
+            continue  # uploading, failed or released rows are not expected to be present
+        if r["kind"] == "prefix":
+            if not any(k.startswith(r["key"]) for k in have):
+                missing.append(r["key"])
+        elif r["key"] not in have:
+            missing.append(r["key"])
+        elif r["kind"] == "object" and r["size"] >= 0 and have[r["key"]]["size"] != r["size"]:
+            size_mismatch.append(r["key"])
+    unexpected = [k for k in have if k not in known and not any(k.startswith(p) for p in prefixes)]
+    return {"missing": sorted(set(missing)), "unexpected": sorted(unexpected), "size_mismatch": sorted(set(size_mismatch)),
+            "records_checked": sum(1 for r in rows if r["status"] == "ready" and not r["released"])}
+
+
+# ---------------------------------------------------------------- manifest file
+def build_manifest(bucket, listed, comparison, now):
+    lines = [json.dumps({"key": o["key"], "size": o["size"], "lastModified": o["lastModified"], "etag": o["etag"]},
+                        sort_keys=True, separators=(",", ":")) for o in sorted(listed, key=lambda o: o["key"])]
+    body = "\n".join(lines) + ("\n" if lines else "")
+    header = {
+        "type": "header", "format": FORMAT, "bucket": bucket,
+        "generated_utc": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "object_count": len(listed), "total_bytes": sum(o["size"] for o in listed),
+        "listing_sha256": hashlib.sha256(body.encode()).hexdigest(),
+        "note": "inventory of object names, sizes, timestamps and ETags; contains no media and is not a backup of media",
+    }
+    tail = {"type": "db_comparison", **comparison}
+    text = json.dumps(header, sort_keys=True, separators=(",", ":")) + "\n" + body + json.dumps(tail, sort_keys=True, separators=(",", ":")) + "\n"
+    return gzip.compress(text.encode(), mtime=0), header
+
+
+def parse_env(path):
+    vals = {}
+    with open(path) as f:
+        for line in f:
+            line = line.strip()
+            if line and not line.startswith("#") and "=" in line:
+                k, v = line.split("=", 1)
+                vals[k.strip()] = v.strip().strip("'\"")
+    return vals
+
+
+def run(argv, env=None, runner=subprocess.run, urlopen=urllib.request.urlopen, now=None, out=sys.stdout, files=None):
+    env = os.environ if env is None else env
+    dry = "--dry-run" in argv
+    paths = {
+        "r2": env.get("TC_R2_ENV", R2_ENV), "b2": env.get("TC_B2_ENV", B2_ENV),
+        "age": env.get("TC_AGE_RECIPIENT", RECIPIENT), "state": env.get("TC_STATE_DIR", STATE),
+    }
+    clock = now or (lambda: datetime.datetime.now(datetime.timezone.utc))
+    say = lambda m: print(m, file=out)
+    try:
+        try:
+            r2 = parse_env(paths["r2"])
+            endpoint, bucket = r2["R2_ENDPOINT"], r2["R2_BUCKET_MEDIA"]
+            access, secret = r2["R2_ACCESS_KEY_ID"], r2["R2_SECRET_ACCESS_KEY"]
+        except (OSError, KeyError):
+            raise Fail(2, f"missing or incomplete {paths['r2']}")
+        listed = list_objects(endpoint, bucket, access, secret, urlopen, clock)
+        rows = read_expected(runner)
+        cmpd = compare(rows, listed)
+        counts = f"objects={len(listed)} bytes={sum(o['size'] for o in listed)} records_checked={cmpd['records_checked']} " \
+                 f"missing={len(cmpd['missing'])} unexpected={len(cmpd['unexpected'])} size_mismatch={len(cmpd['size_mismatch'])}"
+        if dry:
+            say(f"tc-r2-manifest: dry-run ok {counts} (nothing written or uploaded)")
+            return 7 if cmpd["missing"] else 0
+
+        try:
+            b2 = parse_env(paths["b2"])
+            b2_id, b2_key, b2_bucket = b2["B2_KEY_ID"], b2["B2_APP_KEY"], b2["B2_BUCKET"]
+            if not os.path.isfile(paths["age"]):
+                raise OSError
+        except (OSError, KeyError):
+            raise Fail(2, f"missing {paths['b2']} or {paths['age']}")
+        rclone_image = env.get("RCLONE_IMAGE")
+        if not rclone_image:
+            raise Fail(2, "RCLONE_IMAGE is not set (pin it by digest in the unit file)")
+
+        stamp = clock().strftime("%Y%m%dT%H%M%SZ")
+        raw, header = build_manifest(bucket, listed, cmpd, clock())
+        name = f"r2-manifest-{stamp}.jsonl.gz.age"
+        os.makedirs(paths["state"], mode=0o700, exist_ok=True)
+        enc = os.path.join(paths["state"], name)
+        try:
+            r = runner(["age", "-R", paths["age"], "-o", enc], input=raw, capture_output=True, timeout=120)
+            if r.returncode != 0 or not os.path.isfile(enc):
+                raise Fail(5, "age encryption failed")
+            want = os.path.getsize(enc)
+            renv = {**env, "RCLONE_CONFIG_B2_TYPE": "b2", "RCLONE_CONFIG_B2_ACCOUNT": b2_id, "RCLONE_CONFIG_B2_KEY": b2_key}
+            base = ["docker", "run", "--rm", "-i", "-e", "RCLONE_CONFIG_B2_TYPE", "-e", "RCLONE_CONFIG_B2_ACCOUNT",
+                    "-e", "RCLONE_CONFIG_B2_KEY", "-v", f"{paths['state']}:/work:ro", rclone_image]
+            dest = f"B2:{b2_bucket}/{PREFIX}/{name}"
+            up = runner(base + ["copyto", f"/work/{name}", dest], env=renv, capture_output=True, text=True, timeout=600)
+            if up.returncode != 0:
+                raise Fail(5, "upload failed")
+            ls = runner(base + ["lsjson", dest], env=renv, capture_output=True, text=True, timeout=120)
+            try:
+                got = json.loads(ls.stdout)[0]["Size"] if ls.returncode == 0 else -1
+            except (ValueError, IndexError, KeyError):
+                got = -1
+            if got != want:
+                raise Fail(5, f"size mismatch local={want} remote={got}")
+        finally:
+            try:
+                os.remove(enc)
+            except OSError:
+                pass
+        with open(os.path.join(paths["state"], "r2-manifest-last-success-epoch"), "w") as f:
+            f.write(str(int(clock().timestamp())) + "\n")
+        say(f"tc-r2-manifest: ok file={name} bytes={want} bucket={b2_bucket} prefix={PREFIX} {counts}")
+        if cmpd["missing"]:
+            say("tc-r2-manifest: ATTENTION: media records exist whose objects are not in R2 (see the decrypted manifest)")
+            return 7
+        return 0
+    except Fail as e:
+        say(f"tc-r2-manifest: {e}")
+        return e.code
+
+
+if __name__ == "__main__":
+    sys.exit(run(sys.argv[1:]))
