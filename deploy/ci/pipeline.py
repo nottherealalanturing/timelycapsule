@@ -15,12 +15,41 @@ import sys
 TAG_RE = re.compile(r"^v(\d{4})\.(\d{1,2})\.(\d+)$")
 
 
+# Which changes can NOT affect a deployment. This is a deny-list on purpose: a path nobody thought about deploys.
+# apps/api uses packages/contracts and packages/core; apps/web uses those plus crypto, ui-web and eslint-config.
+NEITHER = (r".*\.md$", r"plan/", r"apps/mobile/", r"deploy/oracle/docs/", r"deploy/oracle/tc-db/",
+           r"deploy/oracle/tests/", r"deploy/backup/", r"deploy/Caddyfile$", r"docker-compose(\.prod)?\.yml$",
+           r"\.env\.production\.example$", r"\.github/workflows/(ci|deploy)\.yml$")
+IRRELEVANT = {
+    "api": NEITHER + (r"apps/web/", r"packages/(ui-web|crypto|eslint-config)/", r"\.github/workflows/deploy-web\.yml$",
+                      # server files the pipeline does not ship
+                      r"deploy/oracle/tc-app/(Caddyfile|tc-health-watch|update-cloudflare-ips\.sh)$",
+                      r"deploy/oracle/tc-secret$"),
+    "web": NEITHER + (r"apps/api/", r"deploy/oracle/", r"deploy/ci/deploy-api\.sh$",
+                      r"\.github/workflows/deploy-api\.yml$"),
+}
+
+
+def relevant(target, files):
+    return [f for f in files if not any(re.match(rule, f) for rule in IRRELEVANT[target])]
+
+
 class Refused(Exception):
     """The run must fail: it asked for something that is not allowed."""
 
 
 def run(*cmd):
     return subprocess.run(cmd, check=True, capture_output=True, text=True).stdout.strip()
+
+
+def changed_since_deploy(target, sha, runner=run):
+    """(base, relevant files) since the nearest recorded deployment, or (None, None) if there is none."""
+    markers = runner("git", "tag", "--merged", sha, "--list", f"deployed/{target}/*").split()
+    if not markers:
+        return None, None
+    base = min(markers, key=lambda t: int(runner("git", "rev-list", "--count", f"{t}..{sha}")))
+    files = runner("git", "diff", "--name-only", "--no-renames", base, sha).splitlines()
+    return base, relevant(target, files)
 
 
 def main_tip(repo, runner=run):
@@ -50,7 +79,14 @@ def gate(env, event, runner=run):
             return False, sha, "automatic deployment is switched off (repository variable is not 'true')"
         if main_tip(repo, runner) != sha:
             return False, sha, "main has moved on; the newer commit's own run deploys"
-        return True, sha, "CI passed on the newest commit of main"
+        target = env["TARGET"]
+        base, files = changed_since_deploy(target, sha, runner)
+        if base is None:
+            return True, sha, f"CI passed; no earlier {target} deployment is recorded"
+        if not files:
+            return False, sha, f"nothing that affects the {target} changed since {base}"
+        shown = ", ".join(files[:5]) + (f" and {len(files) - 5} more" if len(files) > 5 else "")
+        return True, sha, f"CI passed; changed since {base}: {shown}"
     if name == "workflow_dispatch":
         sha = env["GITHUB_SHA"]
         if env.get("GITHUB_REF") != "refs/heads/main":

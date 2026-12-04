@@ -4,6 +4,7 @@ name: Deploy Web
 # One job: build -> upload a Worker VERSION (no traffic) -> check its preview -> send that exact version to 100%.
 # Nothing is rebuilt in between, and any failed step stops the run before promotion.
 # Automatic: after CI succeeds for a push to main, only while the repository variable AUTO_DEPLOY_WEB is 'true'.
+# Skipped when nothing that affects the website changed since the last recorded deployment.
 # Manual (main only): upload_only = stop after the preview check; promote_version = roll back/forward to an
 # already uploaded version without building.
 # `wrangler deploy` is deliberately not used: with apps/web/open-next.config.ts present, wrangler hands `deploy`
@@ -18,7 +19,7 @@ on:
       upload_only:
         description: 'Build, upload and check the preview, but do not send to production'
         type: boolean
-        default: false
+        default: true
       promote_version:
         description: 'Recovery: send this already uploaded Version ID to 100% (no build)'
         required: false
@@ -39,11 +40,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          fetch-depth: 0 # deployment records are tags
           persist-credentials: false
       - id: gate
         env:
           GH_TOKEN: ${{ github.token }}
           AUTO_DEPLOY: ${{ vars.AUTO_DEPLOY_WEB }}
+          TARGET: web
           ROLLBACK: ${{ inputs.promote_version != '' }}
         run: python3 deploy/ci/pipeline.py gate
 
@@ -53,6 +56,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: production
+    outputs:
+      record: ${{ steps.promote.outputs.record }}
     concurrency:
       group: deploy-web-production
       cancel-in-progress: false
@@ -120,6 +125,7 @@ jobs:
           { echo "### Preview checked"; echo "- Commit: \`$SHA\`"; echo "- Version ID: \`$VID\`"; echo "- Preview: $URL"; } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Send the verified version to production
+        id: promote
         if: inputs.promote_version != '' || !inputs.upload_only
         working-directory: apps/web
         env:
@@ -143,3 +149,17 @@ jobs:
             echo "- Version ID: \`$VERSION\`"
             [ -n "$ROLLBACK_VERSION" ] && echo "- Manual promotion of an existing version" || echo "- Commit: \`$SHA\`"
           } >> "$GITHUB_STEP_SUMMARY"
+          [ -n "$ROLLBACK_VERSION" ] || echo "record=$SHA" >> "$GITHUB_OUTPUT"
+
+  # Separate job: writes the marker the path conditions compare against, and holds no deployment secret.
+  record:
+    needs: deploy
+    if: needs.deploy.outputs.record != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ needs.deploy.outputs.record }}
+        run: gh api "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/deployed/web/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" -f "sha=$COMMIT" --silent

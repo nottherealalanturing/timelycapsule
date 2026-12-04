@@ -1,5 +1,6 @@
 """Deploy automation: the gate, release tagging, the API release script (with fakes) and workflow safety rules."""
 import datetime
+import importlib.machinery
 import importlib.util
 import json
 import os
@@ -18,8 +19,10 @@ SHA, OTHER = "a" * 40, "b" * 40
 REPO = "me/app"
 
 
-def gh(tip=SHA, conclusion="success"):
+def gh(tip=SHA, conclusion="success", markers="", changed=""):
     def runner(*cmd):
+        if cmd[0] == "git":
+            return {"tag": markers, "rev-list": "1", "diff": changed}[cmd[1]]
         if cmd[2].endswith("/commits/main"):
             return tip
         return json.dumps({"workflow_runs": [{"head_sha": SHA, "conclusion": conclusion}]})
@@ -33,7 +36,7 @@ def ci_event(**over):
     return {"workflow_run": run}
 
 
-AUTO = {"GITHUB_REPOSITORY": REPO, "GITHUB_EVENT_NAME": "workflow_run", "AUTO_DEPLOY": "true"}
+AUTO = {"GITHUB_REPOSITORY": REPO, "GITHUB_EVENT_NAME": "workflow_run", "AUTO_DEPLOY": "true", "TARGET": "api"}
 MANUAL = {"GITHUB_REPOSITORY": REPO, "GITHUB_EVENT_NAME": "workflow_dispatch",
           "GITHUB_REF": "refs/heads/main", "GITHUB_SHA": SHA}
 
@@ -68,6 +71,37 @@ class Gate(unittest.TestCase):
             p.gate({**MANUAL, "ROLLBACK": "true", "GITHUB_REF": "refs/heads/x"}, {}, gh())
 
 
+class Paths(unittest.TestCase):
+    def check(self, path, api, web):
+        got = (bool(p.relevant("api", [path])), bool(p.relevant("web", [path])))
+        self.assertEqual(got, (api, web), path)
+
+    def test_rules(self):
+        for path in ("README.md", "apps/api/HARDENING.md", "plan/05.txt", "apps/mobile/app/x.tsx",
+                     "deploy/oracle/tc-db/tc-pg-offsite", "deploy/oracle/docs/x.js", ".github/workflows/ci.yml",
+                     "deploy/oracle/tests/t.py"):
+            self.check(path, False, False)
+        for path in ("package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "tsconfig.base.json", "turbo.json",
+                     ".dockerignore", ".nvmrc", "packages/contracts/src/a.ts", "packages/core/src/a.ts",
+                     "deploy/ci/pipeline.py", "something/new.cfg"):
+            self.check(path, True, True)
+        for path in ("apps/api/src/server.ts", "apps/api/Dockerfile", "deploy/oracle/release.sh",
+                     "deploy/oracle/tc-app/docker-compose.yml", "deploy/oracle/tc-app/tc-switch",
+                     "deploy/oracle/tc-app/tc-ci-gate", "deploy/ci/deploy-api.sh", ".github/workflows/deploy-api.yml"):
+            self.check(path, True, False)
+        for path in ("apps/web/src/app/page.tsx", "apps/web/.env.production", "apps/web/wrangler.jsonc",
+                     "packages/ui-web/src/a.tsx", "packages/crypto/src/a.ts", "packages/eslint-config/next.js",
+                     ".github/workflows/deploy-web.yml"):
+            self.check(path, False, True)
+
+    def test_gate_uses_changes_since_last_deployment(self):
+        marked = {"markers": "deployed/api/1-1"}
+        self.assertFalse(p.gate(AUTO, ci_event(), gh(changed="README.md\napps/web/a.ts", **marked))[0])
+        self.assertTrue(p.gate(AUTO, ci_event(), gh(changed="README.md\napps/api/a.ts", **marked))[0])
+        self.assertTrue(p.gate(AUTO, ci_event(), gh())[0])  # nothing recorded yet
+        self.assertTrue(p.gate(MANUAL, {}, gh(changed="README.md", **marked))[0])
+
+
 class Tag(unittest.TestCase):
     def fake(self, here, every):
         self.calls = []
@@ -91,18 +125,19 @@ class Tag(unittest.TestCase):
 
 
 FAKE_SSH = r'''#!/bin/bash
-c="$*"; echo "$c" >> "$LOG"
+c="$1"; echo "$c" >> "$LOG"
 case "$c" in
-  *"sha256sum /opt/timelycapsule/"*) f=${c##*/}; if [ -n "$STALE" ]; then echo "0 x"; else shasum -a 256 "$ROOT/deploy/oracle/tc-app/$f"; fi ;;
-  *"image inspect"*) echo "$HAVE" ;;
-  *systemd-run*) exit "${SWITCH_RC:-0}" ;;
-  *"docker inspect"*) echo "${STATE:-timelycapsule-api:v2026.12.2 running 0}" ;;
+  ci-hashes) for f in docker-compose.yml tc-switch tc-ci-gate; do
+      h=$(shasum -a 256 "$ROOT/deploy/oracle/tc-app/$f" | cut -d' ' -f1); [ -n "$STALE" ] && h=0; echo "$h /x/$f"; done ;;
+  ci-revision*) echo "$HAVE" ;;
+  ci-switch*) exit "${SWITCH_RC:-0}" ;;
+  ci-status) for s in api worker scheduler; do echo "$s ${STATE:-timelycapsule-api:v2026.12.2 running 0}"; done ;;
 esac
 '''
 
 
 class DeployApi(unittest.TestCase):
-    def run_script(self, **env):
+    def run_script(self, *args, **env):
         d = Path(tempfile.mkdtemp())
         for name, body in (("ssh", FAKE_SSH), ("release", '#!/bin/bash\necho "release $1" >> "$LOG"\nexit ${RELEASE_RC:-0}\n'),
                            ("curl", '#!/bin/bash\necho \'{"status":"ok"}\'\n')):
@@ -113,32 +148,62 @@ class DeployApi(unittest.TestCase):
         full = {**os.environ, "LOG": str(log), "ROOT": str(ROOT), "STALE": "", "HAVE": "", "TC_SSH": str(d / "ssh"),
                 "TC_RELEASE": str(d / "release"), "TC_TIP_CHECK": "true", "TC_CURL": str(d / "curl"),
                 "TC_SETTLE_S": "0", **env}
-        r = subprocess.run([str(ROOT / "deploy/ci/deploy-api.sh"), "v2026.12.2", SHA], env=full,
+        r = subprocess.run([str(ROOT / "deploy/ci/deploy-api.sh"), "v2026.12.2", SHA, *args], env=full,
                            capture_output=True, text=True)
         return r.returncode, log.read_text()
 
     def test_success_order(self):
         rc, log = self.run_script()
         self.assertEqual(rc, 0)
-        self.assertLess(log.index("release v2026.12.2"), log.index("tc-switch 'v2026.12.2'"))
-        for service in ("api", "worker", "scheduler"):
-            self.assertIn(f"ps -q {service})", log)
+        self.assertLess(log.index("release v2026.12.2"), log.index("ci-switch v2026.12.2"))
+        self.assertIn("ci-status", log)
 
     def test_failures_stop_before_switch(self):
         for env, code in (({"STALE": "1"}, 3), ({"HAVE": OTHER}, 4), ({"RELEASE_RC": "1"}, 1),
                           ({"TC_TIP_CHECK": "false"}, 1)):
             rc, log = self.run_script(**env)
             self.assertEqual(rc, code, env)
-            self.assertNotIn("systemd-run", log)
+            self.assertNotIn("ci-switch", log)
 
     def test_same_commit_already_loaded_is_not_rebuilt(self):
         rc, log = self.run_script(HAVE=SHA)
         self.assertEqual(rc, 0)
         self.assertNotIn("release ", log)
 
+    def test_check_mode_changes_nothing(self):
+        rc, log = self.run_script("--check", HAVE=SHA)
+        self.assertEqual(rc, 0)
+        self.assertNotIn("ci-switch", log)
+        self.assertNotIn("release ", log)
+        self.assertEqual(self.run_script("--check")[0], 4)
+
     def test_switch_and_verify_failures_fail_the_run(self):
         self.assertEqual(self.run_script(SWITCH_RC="10")[0], 10)
         self.assertEqual(self.run_script(STATE="timelycapsule-api:v2026.12.1 running 0")[0], 5)
+
+
+gate_path = ROOT / "deploy/oracle/tc-app/tc-ci-gate"
+loader = importlib.machinery.SourceFileLoader("gate", str(gate_path))
+g = importlib.util.module_from_spec(importlib.util.spec_from_loader("gate", loader))
+loader.exec_module(g)
+
+
+class CiGate(unittest.TestCase):
+    def test_every_command_release_sh_sends_is_allowed(self):
+        text = (ROOT / "deploy/oracle/release.sh").read_text().split("cat <<MSG")[0]
+        sent = [a or b for a, b in re.findall(r"""\$\(?\$?SSH (?:"([^"]*)"|(true))""", text)]
+        sent += re.findall(r"""\| \$SSH '([^']*)'""", text)
+        self.assertEqual(len(sent), 5, sent)
+        for command in sent:
+            command = command.replace("$IMG", "timelycapsule-api:v2026.12.2")
+            self.assertIsNotNone(g.parse(command)[0], command)
+
+    def test_everything_else_is_refused(self):
+        for command in ("", "bash", "true; id", "true\nid", "sudo docker ps", "ci-switch v1 ; id", "ci-switch $(id)",
+                        "ci-switch v2026.12.1\n", "ci-hashes /etc/shadow", "gunzip | sudo docker load; id",
+                        "sudo docker image inspect 'caddy:2' --format '{{.Id}}'", "cat /opt/timelycapsule/.env.production"):
+            self.assertEqual(g.parse(command), (None, None), command)
+            self.assertEqual(g.main(["gate", command]), 126)
 
 
 def workflow(name):
@@ -177,6 +242,16 @@ class Workflows(unittest.TestCase):
                    "GITHUB_STEP_SUMMARY": str(d / "summary")}
             rc = subprocess.run(["bash", "-e", "-c", script], env=env, capture_output=True).returncode
             self.assertEqual(rc == 0, expected, (node_rc, headers))
+
+    def test_credentials_only_in_deploy_jobs(self):
+        self.assertNotIn("secrets.", workflow("ci.yml"))
+        self.assertIn("permissions:\n  contents: read", workflow("ci.yml"))
+        for name in ("deploy-api.yml", "deploy-web.yml"):
+            text = workflow(name)
+            deploy = text.split("\n  deploy:\n")[1].split("\n  record:\n")[0]
+            self.assertEqual(text.count("secrets."), deploy.count("secrets."))
+            self.assertNotRegex(text, r"(?m)^  pull_request")
+            self.assertIn("record:\n    needs: deploy", text.replace("\n  # Separate job: writes the marker the path conditions compare against, and holds no deployment secret.", ""))
 
     def test_secrets_are_not_echoed(self):
         self.assertFalse(re.search(r"echo[^\n]*\$\{?(WG_KEY|SSH_KEY|WG_ENDPOINT)\b", workflow("deploy-api.yml")))
