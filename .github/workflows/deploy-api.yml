@@ -1,0 +1,97 @@
+name: Deploy API
+
+# Oracle (tc-app) release with the existing tools: deploy/oracle/release.sh, then tc-switch. See deploy/DEPLOY.md.
+# Automatic: after CI succeeds for a push to main, only while the repository variable AUTO_DEPLOY_API is 'true'.
+# Manual: Run workflow on main (CI must already have passed for that commit).
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      deploy: ${{ steps.gate.outputs.deploy }}
+      sha: ${{ steps.gate.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AUTO_DEPLOY: ${{ vars.AUTO_DEPLOY_API }}
+        run: python3 deploy/ci/pipeline.py gate
+
+  deploy:
+    needs: gate
+    if: needs.gate.outputs.deploy == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment: production
+    concurrency:
+      group: deploy-api-production
+      cancel-in-progress: false
+    permissions:
+      contents: write # pushes the release tag
+    env:
+      SHA: ${{ needs.gate.outputs.sha }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.gate.outputs.sha }}
+          fetch-depth: 0
+
+      - uses: docker/setup-buildx-action@v3
+        with:
+          driver: docker
+
+      - name: Open the private path to tc-app (WireGuard + SSH)
+        env:
+          WG_KEY: ${{ secrets.TC_DEPLOY_WG_KEY }}
+          WG_SERVER_KEY: ${{ secrets.TC_DEPLOY_WG_SERVER_PUBLIC_KEY }}
+          WG_ENDPOINT: ${{ secrets.TC_DEPLOY_WG_ENDPOINT }}
+          SSH_KEY: ${{ secrets.TC_DEPLOY_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.TC_DEPLOY_KNOWN_HOSTS }}
+        run: |
+          for v in WG_KEY WG_SERVER_KEY WG_ENDPOINT SSH_KEY KNOWN_HOSTS; do
+            [ -n "${!v}" ] || { echo "::error::a TC_DEPLOY_* secret is missing ($v). See deploy/DEPLOY.md."; exit 1; }
+          done
+          sudo apt-get update -qq && sudo apt-get install -qq -y wireguard-tools >/dev/null
+          umask 077
+          mkdir -p ~/.ssh
+          printf '%s\n' '[Interface]' "PrivateKey = $WG_KEY" 'Address = 10.8.0.3/32' '[Peer]' \
+            "PublicKey = $WG_SERVER_KEY" "Endpoint = $WG_ENDPOINT" 'AllowedIPs = 10.8.0.1/32' \
+            'PersistentKeepalive = 25' | sudo tee /etc/wireguard/tcdeploy.conf >/dev/null
+          sudo wg-quick up tcdeploy >/dev/null 2>&1 || { echo "::error::WireGuard did not start"; exit 1; }
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/tc_deploy
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/tc_deploy_known_hosts
+          printf '%s\n' 'Host tc-app-deploy' '  HostName 10.8.0.1' '  User ubuntu' '  IdentityFile ~/.ssh/tc_deploy' \
+            '  IdentitiesOnly yes' '  UserKnownHostsFile ~/.ssh/tc_deploy_known_hosts' '  StrictHostKeyChecking yes' \
+            '  ServerAliveInterval 30' '  ServerAliveCountMax 6' > ~/.ssh/config
+          ssh -o BatchMode=yes -o ConnectTimeout=20 tc-app-deploy true
+
+      - name: Tag, build, ship, migrate, switch, verify
+        run: |
+          set -euo pipefail
+          TAG=$(python3 deploy/ci/pipeline.py tag)
+          echo "Release tag: $TAG (commit $SHA)"
+          deploy/ci/deploy-api.sh "$TAG" "$SHA"
+          { echo "### API deployed"; echo "- Commit: \`$SHA\`"; echo "- Image: \`timelycapsule-api:$TAG\`"; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Close the private path
+        if: always()
+        run: |
+          sudo wg-quick down tcdeploy >/dev/null 2>&1 || true
+          sudo rm -f /etc/wireguard/tcdeploy.conf
+          rm -f ~/.ssh/tc_deploy

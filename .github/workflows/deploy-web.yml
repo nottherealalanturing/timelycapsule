@@ -1,44 +1,74 @@
 name: Deploy Web
 
-# Same "only after CI passes on main" gate as .github/workflows/deploy.yml,
-# just deploying apps/web to Cloudflare as static assets (no Worker script)
-# instead of the API to the VM.
-# Production web deploy is MANUAL (Run workflow) while the API moves to Oracle: a merge to main must not publish the site by itself.
-# Two manual steps, so that nothing reaches production traffic before the preview has been checked:
-#   1. Run it with `promote_version` empty: builds, runs the production-bundle gate, uploads a Worker VERSION
-#      (no production traffic moves), then checks the preview URL and prints the Version ID.
-#   2. Run it again with that Version ID: sends that exact version to 100%. Nothing is rebuilt.
+# apps/web to Cloudflare as static assets (no Worker script). See deploy/DEPLOY.md.
+# One job: build -> upload a Worker VERSION (no traffic) -> check its preview -> send that exact version to 100%.
+# Nothing is rebuilt in between, and any failed step stops the run before promotion.
+# Automatic: after CI succeeds for a push to main, only while the repository variable AUTO_DEPLOY_WEB is 'true'.
+# Manual (main only): upload_only = stop after the preview check; promote_version = roll back/forward to an
+# already uploaded version without building.
 # `wrangler deploy` is deliberately not used: with apps/web/open-next.config.ts present, wrangler hands `deploy`
 # to OpenNext (which this static-only site does not use) and fails. `versions upload/deploy` do not do that.
 on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
   workflow_dispatch:
     inputs:
+      upload_only:
+        description: 'Build, upload and check the preview, but do not send to production'
+        type: boolean
+        default: false
       promote_version:
-        description: 'Empty = build and upload a version only (no production traffic). To go live, paste the Version ID printed by that run.'
+        description: 'Recovery: send this already uploaded Version ID to 100% (no build)'
         required: false
         default: ''
 
-concurrency:
-  group: deploy-web-production
-  cancel-in-progress: false
+permissions:
+  contents: read
 
 jobs:
-  deploy:
+  gate:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      deploy: ${{ steps.gate.outputs.deploy }}
+      sha: ${{ steps.gate.outputs.sha }}
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.sha }}
+          persist-credentials: false
+      - id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AUTO_DEPLOY: ${{ vars.AUTO_DEPLOY_WEB }}
+          ROLLBACK: ${{ inputs.promote_version != '' }}
+        run: python3 deploy/ci/pipeline.py gate
+
+  deploy:
+    needs: gate
+    if: needs.gate.outputs.deploy == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: production
+    concurrency:
+      group: deploy-web-production
+      cancel-in-progress: false
+    env:
+      SHA: ${{ needs.gate.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.gate.outputs.sha }}
+          persist-credentials: false
 
       - uses: pnpm/action-setup@v4
 
       - uses: actions/setup-node@v4
         with:
-          # Wrangler 4.x requires Node >=22 — with Node 20, wrangler-action's
-          # own version check fails and it falls back to installing its own
-          # Wrangler via plain `npm`, which then breaks on this monorepo's
-          # pnpm `workspace:*` protocol. Node 22 lets it correctly detect and
-          # use the Wrangler already installed as apps/web's dev dependency.
+          # Wrangler 4.x requires Node >=22.
           node-version: 22
           cache: pnpm
 
@@ -50,8 +80,7 @@ jobs:
         working-directory: apps/web
         env:
           # API, site and Google values come from the committed apps/web/.env.production.
-          # Telemetry stays OFF (apps/web/BUILD.md, "Turning telemetry back on"): stated here, not read from repo
-          # variables, and no PostHog key or Sentry DSN is passed, so a stray variable cannot compile one in.
+          # Telemetry stays OFF (apps/web/BUILD.md, "Turning telemetry back on").
           TC_TELEMETRY: 'off'
         run: pnpm run build
 
@@ -70,7 +99,7 @@ jobs:
           NO_COLOR: '1'
         run: |
           set -o pipefail
-          pnpm exec wrangler versions upload --tag "web-${GITHUB_SHA::7}" --message "web ${GITHUB_SHA::7} from main, telemetry off" 2>&1 | tee "$RUNNER_TEMP/upload.log"
+          pnpm exec wrangler versions upload --tag "web-${SHA::7}" --message "web ${SHA::7} from main, telemetry off" 2>&1 | tee "$RUNNER_TEMP/upload.log"
           VID=$(sed -nE 's/.*Worker Version ID: ([0-9a-f-]{36}).*/\1/p' "$RUNNER_TEMP/upload.log" | head -1)
           URL=$(sed -nE 's/.*Version Preview URL: (https:\/\/[^ ]+).*/\1/p' "$RUNNER_TEMP/upload.log" | head -1)
           [ -n "$VID" ] && [ -n "$URL" ] || { echo "::error::could not read the Version ID and preview URL from wrangler's output"; exit 1; }
@@ -82,24 +111,35 @@ jobs:
         working-directory: apps/web
         env:
           URL: ${{ steps.upload.outputs.url }}
+          VID: ${{ steps.upload.outputs.version }}
         run: |
+          set -euo pipefail
           node scripts/check-static-routing.mjs "$URL"
-          ! curl -sI "$URL/" | grep -i '^x-opennext'
-          {
-            echo "### Version uploaded, production traffic unchanged"
-            echo "- Version ID: \`${{ steps.upload.outputs.version }}\`"
-            echo "- Preview: ${URL}"
-            echo "- To go live: run **Deploy Web** again with \`promote_version\` = that Version ID."
-          } >> "$GITHUB_STEP_SUMMARY"
+          headers=$(curl -fsSI "$URL/")
+          if grep -qi '^x-opennext' <<< "$headers"; then echo "::error::preview is served by OpenNext, not static assets"; exit 1; fi
+          { echo "### Preview checked"; echo "- Commit: \`$SHA\`"; echo "- Version ID: \`$VID\`"; echo "- Preview: $URL"; } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Send the verified version to production
-        if: inputs.promote_version != ''
+        if: inputs.promote_version != '' || !inputs.upload_only
         working-directory: apps/web
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          GH_TOKEN: ${{ github.token }}
           NO_COLOR: '1'
-          VERSION: ${{ inputs.promote_version }}
+          ROLLBACK_VERSION: ${{ inputs.promote_version }}
+          UPLOADED_VERSION: ${{ steps.upload.outputs.version }}
         run: |
-          [[ "$VERSION" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || { echo "::error::promote_version must be a Worker Version ID (UUID)"; exit 1; }
-          pnpm exec wrangler versions deploy "$VERSION@100%" --yes --message "promote $VERSION"
+          set -euo pipefail
+          VERSION="${ROLLBACK_VERSION:-$UPLOADED_VERSION}"
+          [[ "$VERSION" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || { echo "::error::not a Worker Version ID"; exit 1; }
+          [ -n "$ROLLBACK_VERSION" ] || python3 ../../deploy/ci/pipeline.py tip
+          pnpm exec wrangler deployments status 2>&1 | grep -E 'Version\(s\)|Tag:' | sed 's/^/before: /' || true
+          pnpm exec wrangler versions deploy "$VERSION@100%" --yes --message "promote $VERSION ${SHA::7}"
+          pnpm exec wrangler deployments status 2>&1 | grep -F "(100%) $VERSION" || { echo "::error::$VERSION is not at 100% after promotion"; exit 1; }
+          curl -fsS --retry 3 -o /dev/null https://timelycapsule.com/ || echo "::warning::the apex did not answer a smoke request from the runner; check it by hand"
+          {
+            echo "### Promoted to production"
+            echo "- Version ID: \`$VERSION\`"
+            [ -n "$ROLLBACK_VERSION" ] && echo "- Manual promotion of an existing version" || echo "- Commit: \`$SHA\`"
+          } >> "$GITHUB_STEP_SUMMARY"
