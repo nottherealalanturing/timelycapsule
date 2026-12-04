@@ -5,6 +5,10 @@ on:
   push:
     branches: [main]
 
+# CI needs to read the code and nothing else. No deployment secret is referenced here.
+permissions:
+  contents: read
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true

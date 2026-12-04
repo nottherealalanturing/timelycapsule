@@ -1,3 +1,4 @@
+# OBSOLETE: not used by production (the AWS VM is gone). See deploy/DEPLOY.md.
 # Production stack for the single EC2 VM (plan/04-ZERO-COST-PLAN.md's
 # collapsed topology: Cloudflare -> this VM's Caddy -> api/worker/scheduler
 # containers + Postgres, no separate DB host, no Redis).
