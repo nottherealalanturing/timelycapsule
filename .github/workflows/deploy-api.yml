@@ -1,0 +1,137 @@
+name: Deploy API
+
+# Oracle (tc-app) release with the existing tools: deploy/oracle/release.sh, then tc-switch. See deploy/DEPLOY.md.
+# Automatic: after CI succeeds for a push to main, only while the repository variable AUTO_DEPLOY_API is 'true'.
+# It is skipped when nothing that affects the API changed since the last recorded deployment (deploy/ci/pipeline.py).
+# Manual: Run workflow on main (CI must already have passed for that commit). The default mode only checks.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'check = change nothing; deploy = release'
+        type: choice
+        options: [check, deploy]
+        default: check
+      existing_tag:
+        description: 'Release already on tc-app (e.g. v2026.12.1). Required for check; empty deploys the tip of main'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      deploy: ${{ steps.gate.outputs.deploy }}
+      sha: ${{ steps.gate.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # deployment records are tags
+          persist-credentials: false
+      - id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AUTO_DEPLOY: ${{ vars.AUTO_DEPLOY_API }}
+          TARGET: api
+        run: python3 deploy/ci/pipeline.py gate
+
+  deploy:
+    needs: gate
+    if: needs.gate.outputs.deploy == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment: production
+    concurrency:
+      group: deploy-api-production
+      cancel-in-progress: false
+    permissions:
+      contents: write # pushes the release tag
+    outputs:
+      record: ${{ steps.release.outputs.record }}
+    env:
+      SHA: ${{ needs.gate.outputs.sha }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.gate.outputs.sha }}
+          fetch-depth: 0
+
+      - name: Open the private path to tc-app (WireGuard + SSH)
+        env:
+          WG_KEY: ${{ secrets.TC_DEPLOY_WG_KEY }}
+          WG_SERVER_KEY: ${{ secrets.TC_DEPLOY_WG_SERVER_PUBLIC_KEY }}
+          WG_ENDPOINT: ${{ secrets.TC_DEPLOY_WG_ENDPOINT }}
+          SSH_KEY: ${{ secrets.TC_DEPLOY_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.TC_DEPLOY_KNOWN_HOSTS }}
+        run: |
+          for v in WG_KEY WG_SERVER_KEY WG_ENDPOINT SSH_KEY KNOWN_HOSTS; do
+            [ -n "${!v}" ] || { echo "::error::a TC_DEPLOY_* secret is missing ($v). See deploy/DEPLOY.md."; exit 1; }
+          done
+          sudo apt-get update -qq && sudo apt-get install -qq -y wireguard-tools >/dev/null
+          umask 077
+          mkdir -p ~/.ssh
+          printf '%s\n' '[Interface]' "PrivateKey = $WG_KEY" 'Address = 10.8.0.3/32' '[Peer]' \
+            "PublicKey = $WG_SERVER_KEY" "Endpoint = $WG_ENDPOINT" 'AllowedIPs = 10.8.0.1/32' \
+            'PersistentKeepalive = 25' | sudo tee /etc/wireguard/tcdeploy.conf >/dev/null
+          sudo wg-quick up tcdeploy >/dev/null 2>&1 || { echo "::error::WireGuard did not start"; exit 1; }
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/tc_deploy
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/tc_deploy_known_hosts
+          printf '%s\n' 'Host tc-app-deploy' '  HostName 10.8.0.1' '  User tc-deploy' '  IdentityFile ~/.ssh/tc_deploy' \
+            '  IdentitiesOnly yes' '  UserKnownHostsFile ~/.ssh/tc_deploy_known_hosts' '  StrictHostKeyChecking yes' \
+            '  ServerAliveInterval 30' '  ServerAliveCountMax 6' > ~/.ssh/config
+          ssh -o BatchMode=yes -o ConnectTimeout=20 tc-app-deploy true
+
+      - name: Release (or check)
+        id: release
+        env:
+          MODE: ${{ inputs.mode || 'deploy' }}
+          EXISTING_TAG: ${{ inputs.existing_tag }}
+        run: |
+          set -euo pipefail
+          if [ -n "$EXISTING_TAG" ]; then
+            [[ "$EXISTING_TAG" =~ ^v[0-9]{4}\.[0-9]{1,2}\.[0-9]+$ ]] || { echo "::error::existing_tag must look like v2026.12.1"; exit 1; }
+            TAG="$EXISTING_TAG"; COMMIT=$(git rev-list -n1 "refs/tags/$TAG")
+          elif [ "$MODE" = check ]; then
+            echo "::error::check mode needs existing_tag"; exit 1
+          else
+            TAG=$(python3 deploy/ci/pipeline.py tag); COMMIT="$SHA"
+          fi
+          echo "Release tag: $TAG (commit $COMMIT, mode $MODE)"
+          if [ "$MODE" = check ]; then
+            deploy/ci/deploy-api.sh "$TAG" "$COMMIT" --check
+          else
+            deploy/ci/deploy-api.sh "$TAG" "$COMMIT"
+            [ -n "$EXISTING_TAG" ] || echo "record=$COMMIT" >> "$GITHUB_OUTPUT"
+          fi
+          { echo "### API $MODE succeeded"; echo "- Commit: \`$COMMIT\`"; echo "- Image: \`timelycapsule-api:$TAG\`"; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Close the private path
+        if: always()
+        run: |
+          sudo wg-quick down tcdeploy >/dev/null 2>&1 || true
+          sudo rm -f /etc/wireguard/tcdeploy.conf
+          rm -f ~/.ssh/tc_deploy
+
+  # Separate job: writes the marker the path conditions compare against, and holds no deployment secret.
+  record:
+    needs: deploy
+    if: needs.deploy.outputs.record != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ needs.deploy.outputs.record }}
+        run: gh api "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/deployed/api/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" -f "sha=$COMMIT" --silent

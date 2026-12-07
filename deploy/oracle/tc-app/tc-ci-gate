@@ -1,0 +1,86 @@
+#!/usr/bin/python3 -I
+"""The only thing the CI deploy user may run on tc-app (root, via sudo, forced by its SSH key).
+
+Takes the requested command as ONE argument and runs it only if it is exactly one of the forms below.
+Nothing is passed to a shell. The first five are the literal commands deploy/oracle/release.sh sends.
+Install: root:root 0755 at /usr/local/sbin/tc-ci-gate (deploy/DEPLOY.md).
+"""
+import hashlib
+import re
+import subprocess
+import sys
+
+DIR = "/opt/timelycapsule"
+TAG = r"(v\d{4}\.\d{1,2}\.\d+)"
+IMAGE = rf"'timelycapsule-api:{TAG}'"
+FILES = (f"{DIR}/docker-compose.yml", f"{DIR}/tc-switch", "/usr/local/sbin/tc-ci-gate")
+FORMS = (
+    ("ping", r"true"),
+    ("free", r"df --output=avail -k / \| tail -1"),
+    ("exists", rf"sudo docker image inspect {IMAGE} >/dev/null 2>&1"),
+    ("load", r"gunzip \| sudo docker load"),
+    ("id", rf"sudo docker image inspect {IMAGE} --format '\{{\{{\.Id\}}\}}'"),
+    ("hashes", r"ci-hashes"),
+    ("revision", rf"ci-revision {TAG}"),
+    ("switch", rf"ci-switch {TAG}"),
+    ("status", r"ci-status"),
+)
+
+
+def parse(command):
+    for verb, form in FORMS:
+        m = re.fullmatch(form, command, re.ASCII)
+        if m:
+            return verb, (m.group(1) if m.groups() else None)
+    return None, None
+
+
+def out(*cmd, cwd=None):
+    return subprocess.run(cmd, cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+
+
+def main(argv):
+    verb, tag = parse(argv[1]) if len(argv) == 2 else (None, None)
+    image = f"timelycapsule-api:{tag}"
+    if verb is None:
+        print("tc-ci-gate: command not allowed", file=sys.stderr)
+        return 126
+    if verb == "ping":
+        return 0
+    if verb == "free":
+        print(out("df", "--output=avail", "-k", "/").splitlines()[-1])
+    elif verb == "exists":
+        return subprocess.run(["docker", "image", "inspect", image], capture_output=True).returncode
+    elif verb == "id":
+        return subprocess.run(["docker", "image", "inspect", image, "--format", "{{.Id}}"]).returncode
+    elif verb == "load":
+        unzip = subprocess.Popen(["gunzip"], stdout=subprocess.PIPE)
+        rc = subprocess.run(["docker", "load"], stdin=unzip.stdout).returncode
+        unzip.stdout.close()
+        return unzip.wait() or rc
+    elif verb == "hashes":
+        for path in FILES:
+            with open(path, "rb") as f:
+                print(hashlib.sha256(f.read()).hexdigest(), path)
+    elif verb == "revision":
+        r = subprocess.run(["docker", "image", "inspect", image, "--format",
+                            '{{index .Config.Labels "org.opencontainers.image.revision"}}'],
+                           capture_output=True, text=True)
+        print(r.stdout.strip() if r.returncode == 0 else "")
+    elif verb == "switch":
+        since = out("date", "+%F %T")
+        # Under systemd so that a dropped SSH connection cannot interrupt it half way; one switch at a time.
+        rc = subprocess.run(["systemd-run", "--quiet", "--wait", "--collect", "--unit=tc-ci-switch",
+                             "--setenv=HOME=/root", f"{DIR}/tc-switch", tag]).returncode
+        subprocess.run(["journalctl", "-u", "tc-ci-switch", "--since", since, "--no-pager", "-o", "cat"])
+        return rc
+    elif verb == "status":
+        for service in ("api", "worker", "scheduler"):
+            cid = out("docker", "compose", "ps", "-q", service, cwd=DIR)
+            state = out("docker", "inspect", "-f", "{{.Config.Image}} {{.State.Status}} {{.RestartCount}}", cid) if cid else "missing"
+            print(service, state)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
