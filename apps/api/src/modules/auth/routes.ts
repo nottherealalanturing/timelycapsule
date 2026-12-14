@@ -300,7 +300,7 @@ export function authRouter(db: Database): Router {
     validate({ body: ConfirmEmailChangeRequestSchema }),
     async (req, res, next) => {
       try {
-        const user = await service.confirmEmailChange(db, req.user!.id, req.body.code);
+        const user = await service.confirmEmailChange(db, req.user!.id, req.user!.sessionId, req.body.code);
         res.status(200).json({ user });
       } catch (err) {
         next(err);

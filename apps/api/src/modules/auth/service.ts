@@ -3,15 +3,17 @@ import { and, eq } from 'drizzle-orm';
 import type { Database } from '../../db/client.js';
 import { oauthAccounts, users } from '../../db/schema/index.js';
 import { ApiError } from '../../lib/errors.js';
-import { sendNewDeviceAlert } from '../email/index.js';
+import { sendEmailChanged, sendNewDeviceAlert } from '../email/index.js';
+import { logger } from '../../logger.js';
 import { claimGhostRecipients } from './ghost-claim.js';
 import { AccountChangedError, lockStillUnverified, quarantineUnverifiedAccount } from './quarantine.js';
 import { claimGuestSession } from '../guest/index.js';
 import { verifyGoogleIdToken, type GoogleIdTokenPayload } from './google.js';
 import {
-  consumeChangeEmailCode,
+  checkChangeEmailCode,
   consumeEmailVerifyCode,
   consumePasswordResetToken,
+  invalidateOutstandingCodes,
   issueChangeEmailCode,
   issueEmailVerifyCode,
   issuePasswordResetToken,
@@ -408,18 +410,48 @@ export async function requestEmailChange(db: Database, userId: string, newEmail:
   await issueChangeEmailCode(db, userId, newEmail);
 }
 
-export async function confirmEmailChange(db: Database, userId: string, code: string): Promise<User> {
+export async function confirmEmailChange(db: Database, userId: string, sessionId: string, code: string): Promise<User> {
   const [user] = await db.select().from(users).where(eq(users.id, userId)).limit(1);
   if (!user || !user.pendingEmail) {
     throw ApiError.invalidOrExpiredCode();
   }
+  const newEmail = user.pendingEmail;
 
-  await consumeChangeEmailCode(db, userId, code);
+  // Outside the transaction below: a wrong guess must stay counted even though the request fails.
+  await checkChangeEmailCode(db, userId, newEmail, code);
 
-  const [updated] = await db
-    .update(users)
-    .set({ email: user.pendingEmail, pendingEmail: null, emailVerifiedAt: new Date(), updatedAt: new Date() })
-    .where(eq(users.id, userId))
-    .returning();
-  return toUserResponse(updated!);
+  let updated: UserRow;
+  try {
+    updated = await db.transaction(async (tx) => {
+      const scoped = tx as unknown as Database;
+      const [row] = await scoped
+        .update(users)
+        .set({ email: newEmail, pendingEmail: null, emailVerifiedAt: new Date(), updatedAt: new Date() })
+        .where(and(eq(users.id, userId), eq(users.pendingEmail, newEmail)))
+        .returning();
+      if (!row) throw ApiError.invalidOrExpiredCode();
+      // Retires this code, plus codes and reset links already sent to the old address, and signs out other
+      // devices. It does not unlink Google sign-in: a linked Google account still opens this account.
+      await invalidateOutstandingCodes(scoped, userId);
+      await revokeOtherSessions(scoped, userId, sessionId);
+      return row;
+    });
+  } catch (err) {
+    // Someone registered the address after it was requested. The unique index is the check that cannot race.
+    if (!isUniqueViolation(err)) throw err;
+    await db.update(users).set({ pendingEmail: null, updatedAt: new Date() }).where(eq(users.id, userId));
+    throw ApiError.emailAlreadyRegistered();
+  }
+
+  // The change has happened: failing to say so must not report it as failed.
+  await sendEmailChanged(db, user.email).catch((err: unknown) => {
+    logger.error({ err, userId }, 'Could not send the email-changed notice');
+  });
+  return toUserResponse(updated);
+}
+
+/** Drizzle wraps the driver's error, so the Postgres code may sit one level down. */
+function isUniqueViolation(err: unknown): boolean {
+  const e = err as { code?: string; cause?: { code?: string } } | null;
+  return e?.code === '23505' || e?.cause?.code === '23505';
 }

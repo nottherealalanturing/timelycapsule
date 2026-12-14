@@ -7,6 +7,7 @@ import { markFailed, markSent, recordQueued } from './ledger.js';
 import { BounceAlert } from './templates/BounceAlert.js';
 import { CapsuleUnlocked } from './templates/CapsuleUnlocked.js';
 import { ExportReady } from './templates/ExportReady.js';
+import { EmailChanged } from './templates/EmailChanged.js';
 import { NewDeviceAlert } from './templates/NewDeviceAlert.js';
 import { OpenedNotice } from './templates/OpenedNotice.js';
 import { PasswordReset } from './templates/PasswordReset.js';
@@ -80,6 +81,15 @@ export async function sendNewDeviceAlert(db: Database, to: string, ip: string | 
     template: 'new-device',
     subject: 'New login to your account',
     node: NewDeviceAlert({ ip, when: new Date().toUTCString() }),
+  });
+}
+
+export async function sendEmailChanged(db: Database, to: string): Promise<void> {
+  await sendTemplated(db, {
+    to,
+    template: 'email-changed',
+    subject: 'Your account email was changed',
+    node: EmailChanged(),
   });
 }
 

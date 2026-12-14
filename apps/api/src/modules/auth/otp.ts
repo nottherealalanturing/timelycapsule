@@ -68,6 +68,19 @@ export async function consumeEmailVerifyCode(db: Database, userId: string, code:
   await db.update(emailOtpCodes).set({ usedAt: new Date() }).where(eq(emailOtpCodes.id, row.id));
 }
 
+/** The address is part of the hash, so a code only ever confirms the address it was sent to. */
+function hashChangeEmailCode(code: string, newEmail: string): string {
+  return hashOtp(`${code}:${newEmail.toLowerCase()}`);
+}
+
+/** Retires every unused code and reset link, for when they were sent to an address the account no longer has. */
+export async function invalidateOutstandingCodes(db: Database, userId: string): Promise<void> {
+  await db
+    .update(emailOtpCodes)
+    .set({ usedAt: new Date() })
+    .where(and(eq(emailOtpCodes.userId, userId), isNull(emailOtpCodes.usedAt)));
+}
+
 /** Same shape as issueEmailVerifyCode, sent to the *staged* new address instead of the account's current one (T-18's Settings → Account email change). */
 export async function issueChangeEmailCode(db: Database, userId: string, newEmail: string): Promise<string> {
   await db
@@ -78,7 +91,7 @@ export async function issueChangeEmailCode(db: Database, userId: string, newEmai
   await db.insert(emailOtpCodes).values({
     userId,
     purpose: 'change_email',
-    codeHash: hashOtp(raw),
+    codeHash: hashChangeEmailCode(raw, newEmail),
     expiresAt: new Date(Date.now() + VERIFY_CODE_TTL_MS),
   });
 
@@ -86,7 +99,11 @@ export async function issueChangeEmailCode(db: Database, userId: string, newEmai
   return raw;
 }
 
-export async function consumeChangeEmailCode(db: Database, userId: string, code: string): Promise<void> {
+/**
+ * Checks a code without using it up: a wrong guess is counted here, and a right one is retired by the
+ * confirmation's own transaction (invalidateOutstandingCodes), so a failed confirmation changes nothing.
+ */
+export async function checkChangeEmailCode(db: Database, userId: string, newEmail: string, code: string): Promise<void> {
   const [row] = await db
     .select()
     .from(emailOtpCodes)
@@ -105,7 +122,7 @@ export async function consumeChangeEmailCode(db: Database, userId: string, code:
     throw ApiError.invalidOrExpiredCode();
   }
 
-  if (row.codeHash !== hashOtp(code)) {
+  if (row.codeHash !== hashChangeEmailCode(code, newEmail)) {
     const attempts = row.attempts + 1;
     if (attempts >= MAX_VERIFY_ATTEMPTS) {
       await db.delete(emailOtpCodes).where(eq(emailOtpCodes.id, row.id));
@@ -114,8 +131,6 @@ export async function consumeChangeEmailCode(db: Database, userId: string, code:
     }
     throw ApiError.invalidOrExpiredCode();
   }
-
-  await db.update(emailOtpCodes).set({ usedAt: new Date() }).where(eq(emailOtpCodes.id, row.id));
 }
 
 /**

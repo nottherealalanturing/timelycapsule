@@ -2,6 +2,7 @@ export {
   sendVerifyEmailCode,
   sendPasswordReset,
   sendNewDeviceAlert,
+  sendEmailChanged,
   sendSomethingWaiting,
   sendExportReady,
   sendCapsuleUnlocked,
