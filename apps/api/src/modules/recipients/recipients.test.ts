@@ -190,19 +190,19 @@ describe('recipients module (T-09)', () => {
     expect(res.body.data[0]).not.toHaveProperty('accessTokenHash');
   });
 
-  it('resend-invite sends the client-relayed link (T-14) and requires the recipient to exist', async () => {
+  it('resend-invite takes no link, requires the recipient to exist, and refuses a submitted link after sending', async () => {
     const { app, accessToken } = await createUser();
     const capsuleId = await createDraftCapsule(app, accessToken);
     const create = await authed(app, accessToken).post(`/v1/capsules/${capsuleId}/recipients`).send({ email: uniqueEmail() });
+    const resend = `/v1/capsules/${capsuleId}/recipients/${create.body.recipient.id}/resend-invite`;
 
-    const res = await authed(app, accessToken)
-      .post(`/v1/capsules/${capsuleId}/recipients/${create.body.recipient.id}/resend-invite`)
-      .send({ link: 'https://timelycapsule.com/c/faketoken#k=fakekey' });
-    expect(res.status).toBe(202);
+    expect((await authed(app, accessToken).post(resend)).status).toBe(202);
 
-    const missing = await authed(app, accessToken)
-      .post(`/v1/capsules/${capsuleId}/recipients/${randomUUID()}/resend-invite`)
-      .send({ link: 'https://timelycapsule.com/c/faketoken#k=fakekey' });
+    const stale = await authed(app, accessToken).post(resend).send({ link: 'https://timelycapsule.com/c/faketoken#k=fakekey' });
+    expect(stale.status).toBe(409);
+    expect(stale.body.error.code).toBe('link_not_sent');
+
+    const missing = await authed(app, accessToken).post(`/v1/capsules/${capsuleId}/recipients/${randomUUID()}/resend-invite`);
     expect(missing.status).toBe(404);
   });
 

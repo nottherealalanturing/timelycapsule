@@ -47,7 +47,7 @@ export function PreUnlockReminder(props: PreUnlockReminderProps) {
         <EmailReading>{formatAbsoluteDate(props.unlockAtIso)}</EmailReading>
       </p>
       <p style={{ fontSize: 14, color: emailColors.muted, margin: 0, lineHeight: 1.5 }}>
-        Keep the link from their earlier email handy — that&apos;s how you&apos;ll open it.
+        Keep the private link {props.senderName} sent you handy — that&apos;s how you&apos;ll open it.
       </p>
     </EmailLayout>
   );

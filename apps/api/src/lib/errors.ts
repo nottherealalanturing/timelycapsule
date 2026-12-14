@@ -48,6 +48,10 @@ export class ApiError extends Error {
     return new ApiError('email_already_registered', 'Email is already registered', 409);
   }
 
+  static linkNotSent(): ApiError {
+    return new ApiError('link_not_sent', 'The notice was sent without the link. Copy the link and send it yourself.', 409);
+  }
+
   static invalidCredentials(): ApiError {
     return new ApiError('invalid_credentials', 'Invalid email or password', 401);
   }

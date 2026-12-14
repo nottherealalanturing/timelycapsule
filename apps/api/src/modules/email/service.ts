@@ -93,19 +93,14 @@ export async function sendEmailChanged(db: Database, to: string): Promise<void> 
   });
 }
 
-export async function sendSomethingWaiting(
-  db: Database,
-  to: string,
-  input: { senderName: string; teaser: string | null; link: string },
-): Promise<void> {
+/** A notice only. The recipient's link holds the capsule key, so the owner sends it: it never reaches the server. */
+export async function sendSomethingWaiting(db: Database, to: string, input: { senderName: string }): Promise<void> {
   await sendTemplatedOrThrow(db, {
     to,
     template: 'something-waiting',
     subject: `${input.senderName} sealed something for you`,
     node: SomethingWaiting(input),
-    // The link carries the capsule key in its #k= fragment. It is rendered into the email and never
-    // written to the ledger (F1 Phase 0). The API/provider still see it until Phase 1 removes it.
-    payload: { senderName: input.senderName, teaser: input.teaser },
+    payload: input,
   });
 }
 

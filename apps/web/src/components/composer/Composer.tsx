@@ -174,14 +174,11 @@ export function Composer({ capsuleId, initialRecipient }: { capsuleId: string; i
       await capsulesApi.seal(capsuleId);
       track('capsule_sealed', { type: draft.capsule?.type });
       // Only now — right after seal succeeds — does "something is waiting" become true.
-      // The link is built from the capsule key still held in this session's memory; the
-      // server never sees it (T-14 decisions log).
-      // Built before any announce call, which discards the one-time tokens. Browser-only: no request.
+      // The links are built from the capsule key still held in this session's memory. Browser-only: no
+      // request, and the server never sees them. The owner hands them over, with or without a notice email.
       const shareLinks = draft.buildShareLinks();
-      let needsHandOver = true;
       if (draft.capsule?.announceOnSeal) {
         const result = await draft.sendAnnounceToAll(capsuleId);
-        needsHandOver = result.failedRecipientIds.length > 0;
         // Sealing succeeded regardless — the capsule *will* deliver on
         // schedule either way (hard rule: delivery never depends on this
         // email). What can genuinely fail here is only the early heads-up,
@@ -191,12 +188,10 @@ export function Composer({ capsuleId, initialRecipient }: { capsuleId: string; i
         }
       }
       setShareItems(
-        needsHandOver
-          ? shareLinks.map((l) => {
-              const r = recipients.find((x) => x.id === l.recipientId);
-              return { ...l, label: r?.displayName || r?.email || 'Recipient' };
-            })
-          : [],
+        shareLinks.map((l) => {
+          const r = recipients.find((x) => x.id === l.recipientId);
+          return { ...l, label: r?.displayName || r?.email || 'Recipient' };
+        }),
       );
       setCeremonyOpen(true);
     } catch (error) {
@@ -221,12 +216,12 @@ export function Composer({ capsuleId, initialRecipient }: { capsuleId: string; i
       // message above — the two are different facts (sealed vs. notified)
       // and collapsing them into one line is exactly what would let this
       // read as "sealing partially failed," which isn't true.
-      show(`We couldn't reach ${who} just now to say something's waiting — they'll still get it when it opens.`, {
+      show(`We couldn't email ${who} just now to say something's waiting — they'll still be told when it opens.`, {
         variant: 'danger',
       });
     }
 
-    // Recipients who were not emailed a link need the owner to hand it over before leaving.
+    // No email carries a link, so every recipient needs the owner to hand it over before leaving.
     if (shareItems.length > 0) {
       setCeremonyOpen(false);
       setShareOpen(true);

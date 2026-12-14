@@ -15,20 +15,22 @@ describe('F1 phase 0: the recipient key is not persisted or logged', () => {
     expect(out).toContain('#[redacted]');
   });
 
-  it('writes no link into the outbound_messages row for something-waiting', async () => {
+  it('sends something-waiting with no link, and records only the sender name', async () => {
     const inserted: unknown[] = [];
     const db = {
       insert: () => ({ values: (v: unknown) => { inserted.push(v); return { returning: async () => [{ id: 'r1', attempts: 0 }] }; } }),
       update: () => ({ set: () => ({ where: async () => undefined }) }),
     };
     const { sendSomethingWaiting } = await import('./service.js');
-    const sent: { html: string }[] = [];
+    const sent: { subject: string; html: string; text: string }[] = [];
     const adapterMod = await import('./get-adapter.js');
-    vi.spyOn(adapterMod, 'getEmailAdapter').mockReturnValue({ send: async (m: { html: string }) => { sent.push(m); return { providerId: 'p1' }; } } as never);
-    await sendSomethingWaiting(db as never, 'a@example.com', { senderName: 'Sam', teaser: 'hi', link: LINK });
-    expect(JSON.stringify(inserted)).not.toContain(KEY);
-    // Delivery is otherwise unchanged: the email itself still carries the link until Phase 1.
-    expect(sent[0]?.html).toContain(KEY);
+    vi.spyOn(adapterMod, 'getEmailAdapter').mockReturnValue({ send: async (m: (typeof sent)[number]) => { sent.push(m); return { providerId: 'p1' }; } } as never);
+    await sendSomethingWaiting(db as never, 'a@example.com', { senderName: 'Sam' });
+    expect(inserted).toEqual([expect.objectContaining({ payload: { senderName: 'Sam' } })]);
+    for (const body of [sent[0]!.html, sent[0]!.text]) {
+      expect(body).not.toMatch(/\/c\/|#k|href=|timelycapsule\.com/);
+    }
+    expect(sent[0]!.text.replace(/\s+/g, ' ')).toContain('Sam will send you a private link');
   });
 
   it('keeps query parameters out of database error logs but keeps code and constraint', () => {

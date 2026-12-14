@@ -78,7 +78,6 @@ import {
   ResetPasswordRequestSchema,
   RevealResponseSchema,
   SearchResponseSchema,
-  SendAnnounceRequestSchema,
   SessionsResponseSchema,
   SetContactGroupMemberRequestSchema,
   SetInitialPasswordRequestSchema,
@@ -373,15 +372,13 @@ export const recipientsApi = {
     request(`/capsules/${capsuleId}/recipients/${recipientId}`, z.void(), { method: 'DELETE', auth: true }),
 
   /**
-   * The server never holds the capsule key that goes in `link`'s `#k=`
-   * fragment (T-14 decisions log) — this client-constructed link is
-   * relayed through unparsed, dropped straight into the announce email.
+   * Asks the server to email a notice that something is waiting. No body: the recipient's link holds the
+   * capsule key, so it never leaves this browser except by the owner's own hand.
    */
-  announce: (capsuleId: string, recipientId: string, link: string) =>
+  announce: (capsuleId: string, recipientId: string) =>
     request(`/capsules/${capsuleId}/recipients/${recipientId}/announce`, z.object({}), {
       method: 'POST',
       auth: true,
-      body: SendAnnounceRequestSchema.parse({ link }),
     }),
 
   /**
@@ -394,11 +391,10 @@ export const recipientsApi = {
       auth: true,
     }),
 
-  resendInvite: (capsuleId: string, recipientId: string, link: string) =>
+  resendInvite: (capsuleId: string, recipientId: string) =>
     request(`/capsules/${capsuleId}/recipients/${recipientId}/resend-invite`, z.object({}), {
       method: 'POST',
       auth: true,
-      body: SendAnnounceRequestSchema.parse({ link }),
     }),
 };
 

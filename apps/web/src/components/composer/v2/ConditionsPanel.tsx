@@ -97,7 +97,7 @@ export function ConditionsPanel({ draft, hasRecipients, recipientName, className
             checked={capsule.announceOnSeal}
             onChange={(v) => draft.patch({ announceOnSeal: v })}
             label={`Email ${who} now that something is waiting`}
-            detail="Off by default. Sending it emails the private link through our servers and our email provider, so it is less private than sharing the link yourself. Unchecked, they hear nothing until it opens."
+            detail="Off by default. The email says only that you sealed something for them. It holds no link: you send that yourself, after sealing. Unchecked, they get no email until it opens."
           />
           <Check
             checked={capsule.allowDownload}

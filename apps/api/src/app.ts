@@ -4,7 +4,7 @@ import cors from 'cors';
 import { pinoHttp } from 'pino-http';
 import { HealthResponseSchema, SystemTimeResponseSchema } from '@tc/contracts';
 import type { Database } from './db/client.js';
-import { logger } from './logger.js';
+import { logger, redactRequestForLog } from './logger.js';
 import { errorHandler } from './middleware/error-handler.js';
 import { notFoundHandler } from './middleware/not-found.js';
 import { authRouter } from './modules/auth/index.js';
@@ -74,7 +74,7 @@ export function createApp(db: Database): express.Express {
       },
     }),
   );
-  app.use(pinoHttp({ logger }));
+  app.use(pinoHttp({ logger, serializers: { req: redactRequestForLog } }));
 
   // Bare infra routes. Feature routes (auth, capsules, ...) mount under
   // modules/, each importing the middleware in src/middleware/* per

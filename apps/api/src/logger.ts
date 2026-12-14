@@ -48,10 +48,41 @@ export function safeErrSerializer(err: unknown): unknown {
   return out;
 }
 
-export const logger = pino({
+/** A recipient's access token is part of the path (`/v1/r/<token>`, and `/c/<token>` in a referer). */
+export function maskPathToken(value: string): string {
+  return value.replace(/(\/(?:r|c)\/)[^/?#\s"]+/gi, '$1[redacted]').replace(/([?&](?:placeGate|identityGate)=)[^&#\s"]+/gi, '$1[redacted]');
+}
+
+interface LoggedRequest {
+  url?: string;
+  params?: Record<string, unknown>;
+  query?: Record<string, unknown>;
+  headers?: Record<string, unknown>;
+}
+
+/** pino-http's request serializer, after the standard one: the token and gate passes never reach a log line. */
+export function redactRequestForLog<T extends LoggedRequest>(req: T): T {
+  const hide = (bag: Record<string, unknown> | undefined, keys: string[]) =>
+    bag && Object.fromEntries(Object.entries(bag).map(([k, v]) => [k, keys.includes(k) ? '[redacted]' : v]));
+  const referer = req.headers?.referer;
+  return {
+    ...req,
+    url: typeof req.url === 'string' ? maskPathToken(req.url) : req.url,
+    params: hide(req.params, ['token']),
+    query: hide(req.query, ['placeGate', 'identityGate']),
+    headers: typeof referer === 'string' ? { ...req.headers, referer: maskPathToken(referer) } : req.headers,
+  };
+}
+
+/** What makes a log line safe, shared with the tests that read the lines back. */
+export const loggerOptions = {
   serializers: { err: (e: unknown) => safeErrSerializer(e) },
-  level: process.env.LOG_LEVEL ?? 'info',
   redact: LOG_REDACT_OPTIONS,
+};
+
+export const logger = pino({
+  ...loggerOptions,
+  level: process.env.LOG_LEVEL ?? 'info',
   transport:
     process.env.NODE_ENV === 'production'
       ? undefined

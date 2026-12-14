@@ -159,7 +159,7 @@ export interface CapsuleDraft {
   /**
    * The recipient links, built here in the browser from the in-memory capsule key and the saved
    * one-time access tokens, so the owner can hand them over themselves. Makes no request and sends
-   * nothing anywhere. Call it before `sendAnnounceToAll`, which discards the tokens.
+   * nothing anywhere.
    */
   buildShareLinks: () => { recipientId: string; link: string }[];
   /** Drops the saved one-time tokens once the owner has been through the share step. */
@@ -395,22 +395,19 @@ export function useCapsuleDraft(capsuleId: string | null): CapsuleDraft {
 
   const sendAnnounceToAll = useCallback(
     async (capsuleIdForLink: string): Promise<AnnounceResult> => {
-      const entries = Array.from(recipientTokensRef.current.entries());
-      if (!capsuleKeyRef.current || entries.length === 0) {
+      const recipientIds = Array.from(recipientTokensRef.current.keys());
+      if (recipientIds.length === 0) {
         return { total: 0, succeeded: 0, failedRecipientIds: [] };
       }
-      const fragment = encodeCapsuleKeyForLink(capsuleKeyRef.current);
+      // A notice only. The links stay in this browser and the owner hands them over (see `buildShareLinks`).
       const results = await Promise.allSettled(
-        entries.map(([recipientId, accessToken]) => {
-          const link = buildRecipientLink(window.location.origin, accessToken, fragment);
-          return recipientsApi.announce(capsuleIdForLink, recipientId, link);
-        }),
+        recipientIds.map((recipientId) => recipientsApi.announce(capsuleIdForLink, recipientId)),
       );
 
       const failedRecipientIds: string[] = [];
       results.forEach((result, i) => {
         if (result.status === 'rejected') {
-          const recipientId = entries[i]![0];
+          const recipientId = recipientIds[i]!;
           failedRecipientIds.push(recipientId);
           // Promise.allSettled already stops these from becoming an unhandled
           // rejection, but silently stopping there is what let a real
@@ -422,12 +419,9 @@ export function useCapsuleDraft(capsuleId: string | null): CapsuleDraft {
         }
       });
 
-      // The tokens have done their one job (or had their one chance) — the
-      // capsule is sealed by the time this runs, so nothing else in this
-      // composer session will ever call announce for it again.
-      if (capsuleIdForLink) clearRecipientTokens(capsuleIdForLink);
-
-      return { total: entries.length, succeeded: entries.length - failedRecipientIds.length, failedRecipientIds };
+      // The saved tokens are kept: the owner still has to copy the links, and `forgetShareTokens` drops them
+      // once they say they have.
+      return { total: recipientIds.length, succeeded: recipientIds.length - failedRecipientIds.length, failedRecipientIds };
     },
     [],
   );

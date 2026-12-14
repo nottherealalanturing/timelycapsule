@@ -230,11 +230,9 @@ async function sendRecipientLink(
   ownerId: string,
   capsuleId: string,
   recipientId: string,
-  link: string,
   auditAction: 'recipient.announced' | 'recipient.invite_resent',
 ): Promise<void> {
   const [owner] = await db.select({ displayName: users.displayName }).from(users).where(eq(users.id, ownerId)).limit(1);
-  const [capsule] = await db.select({ teaser: capsules.teaser }).from(capsules).where(eq(capsules.id, capsuleId)).limit(1);
   const [recipient] = await db
     .select()
     .from(capsuleRecipients)
@@ -249,11 +247,7 @@ async function sendRecipientLink(
     return;
   }
 
-  await sendSomethingWaiting(db, recipient.email, {
-    senderName: owner?.displayName ?? 'Someone',
-    teaser: capsule?.teaser ?? null,
-    link,
-  });
+  await sendSomethingWaiting(db, recipient.email, { senderName: owner?.displayName ?? 'Someone' });
 
   if (recipient.status === 'added') {
     await db.update(capsuleRecipients).set({ status: 'invited' }).where(eq(capsuleRecipients.id, recipientId));
@@ -270,18 +264,18 @@ async function sendRecipientLink(
 }
 
 /** First real announce send — only once the capsule is actually sealed with announceOnSeal set, otherwise there's nothing to announce yet. */
-export async function sendAnnounce(db: Database, ownerId: string, capsuleId: string, recipientId: string, link: string): Promise<void> {
+export async function sendAnnounce(db: Database, ownerId: string, capsuleId: string, recipientId: string): Promise<void> {
   const capsule = await findOwnedCapsuleOrThrow(db, ownerId, capsuleId);
   if (capsule.state !== 'sealed' || !capsule.announceOnSeal) {
     throw ApiError.announceNotAllowed();
   }
-  await sendRecipientLink(db, ownerId, capsuleId, recipientId, link, 'recipient.announced');
+  await sendRecipientLink(db, ownerId, capsuleId, recipientId, 'recipient.announced');
 }
 
-export async function resendInvite(db: Database, ownerId: string, capsuleId: string, recipientId: string, link: string): Promise<void> {
+export async function resendInvite(db: Database, ownerId: string, capsuleId: string, recipientId: string): Promise<void> {
   const capsule = await findOwnedCapsuleOrThrow(db, ownerId, capsuleId);
   assertCanManageRecipients(capsule);
-  await sendRecipientLink(db, ownerId, capsuleId, recipientId, link, 'recipient.invite_resent');
+  await sendRecipientLink(db, ownerId, capsuleId, recipientId, 'recipient.invite_resent');
 }
 
 /**

@@ -61,6 +61,8 @@ export const ERROR_CODES = [
   'velocity_limit_exceeded',
   // Product quality pass (2026-08) — reverse geocoding
   'geocoding_unavailable',
+  // Notice-only email: a request still carried the recipient's link. It was discarded and the notice sent.
+  'link_not_sent',
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 
