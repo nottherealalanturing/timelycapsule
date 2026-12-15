@@ -14,8 +14,8 @@
 		format filter {
 			wrap json
 			fields {
-				request>uri regexp "(?i)(/r/|/c/|[?&]placeGate=|[?&]identityGate=)[^/?#&]+" "${1}[redacted]"
-				request>headers>Referer regexp "(?i)(/r/|/c/)[^/?#&]+" "${1}[redacted]"
+				request>uri regexp "(?i)(/r/|/c/|/o/|[?&]placeGate=|[?&]identityGate=|[?&]token=|[?&]guestToken=)[^/?#&]+" "${1}[redacted]"
+				request>headers>Referer regexp "(?i)(/r/|/c/|/o/|[?&]token=|[?&]guestToken=)[^/?#&]+" "${1}[redacted]"
 			}
 		}
 	}
@@ -52,8 +52,8 @@
 		format filter {
 			wrap json
 			fields {
-				request>uri regexp "(?i)(/r/|/c/|[?&]placeGate=|[?&]identityGate=)[^/?#&]+" "${1}[redacted]"
-				request>headers>Referer regexp "(?i)(/r/|/c/)[^/?#&]+" "${1}[redacted]"
+				request>uri regexp "(?i)(/r/|/c/|/o/|[?&]placeGate=|[?&]identityGate=|[?&]token=|[?&]guestToken=)[^/?#&]+" "${1}[redacted]"
+				request>headers>Referer regexp "(?i)(/r/|/c/|/o/|[?&]token=|[?&]guestToken=)[^/?#&]+" "${1}[redacted]"
 			}
 		}
 	}

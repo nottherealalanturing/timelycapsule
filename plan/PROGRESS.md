@@ -4,6 +4,32 @@
 
 ## Current status
 
+**2026-12-14:** zero-access (v2) is implemented in server and web on `feat/zero-access`, uncommitted and undeployed. Waiting on review, a real R2 test and approval — see the last decisions entry and `deploy/oracle/docs/ZERO-ACCESS-CUTOVER.md`.
+
+### Zero-access migration (branch `feat/zero-access`, 2026-12-14) — not pushed or deployed
+- Email-change hardening and Stage 1 (notice-only email, token masking in logs): committed locally.
+- Stage 2 (new-format crypto library, `packages/crypto/src/v2`, design in `packages/crypto/V2.md`): awaiting
+  independent review; not imported by any application.
+  Review findings fixed (writer keys, sealed list, draft versions, error contents, weak passphrases); passed on an
+  Android emulator. Open: draft replay on a first look, mobile attachment speed, iOS and real phones unchecked.
+- Decisions: no upgrade path for existing accounts; new-format links use `/o/`; new dependency
+  `@noble/curves` 2.0.1 (free).
+- Stage 3 (server, 2026-12-14): built and tested locally, uncommitted, awaiting review. Migration
+  `0016_new_format_keys`; `modules/protocol` (flags, permissions, formats, link filter); `modules/keys`.
+  `TC_V2` and `TC_PAUSE_CREATION` default off. Do not start Stage 4 before review.
+- Stage 3 choices: a writer names the version it replaces with `baseContentSha256` (no new column); a
+  new-format passphrase seal sends `hint` and `wrappedKeyB64` empty; `UserSchema.cryptoVersion` is optional;
+  the replies' `messageId` is the row id; `/guest/claim` is the only way to claim while a switch is on.
+- Open for Stage 4: web must send `TC-Protocol: 2`; no endpoint tells it whether `TC_V2` is on; data export
+  omits new-format key material; the proxy's new masking rules deploy separately from the API image.
+  Previous server cannot re-wrap a legacy password once migrated (change/reset fail by design).
+- Stage 3 verification pass (2026-12-14): end-to-end check `apps/api/scripts/verify-v2-end-to-end.ts`
+  (real API, worker, scheduler, local S3 store). Fixed a pre-existing defect: presigned upload URLs carried an
+  empty-body checksum (`r2-adapter.ts`). Rollback limits: `deploy/oracle/docs/ZERO-ACCESS-ROLLBACK.md`.
+  Not verified against real Cloudflare R2 (no non-production bucket exists).
+- Blocking Stage 4: the library has no way for a guest browser to create a capsule key; no way for web to
+  learn whether `TC_V2` is on.
+
 ### PHASE-5.5 — Universal/App Links spike (2026-09-02) — SPIKE COMPLETE, report committed, PR open; READY AFTER HUMAN INPUT
 
 Branched `phase-5.5-universal-links-spike` from fresh `origin/main` (`4389f63`, PR #75/
@@ -3535,6 +3561,17 @@ Recorded because M4's snapshot and M5's allowances both depend on it: Guest = 5 
 - **Not yet verified:** delivery by Cloudflare's live edge.
 - **Cleanup left:** `open-next.config.ts` and the `@opennextjs/cloudflare` dependency are no longer used.
 
+### Zero-access web integration, rehearsal and cutover preparation (2026-12-14, branch `feat/zero-access`, uncommitted, not deployed)
+
+- **Web writes format v2 only.** When the server has the new format off, paused or missing, creation is unavailable; reading works.
+- **New recipient links are `/o/<token>#…`**; `/c/` stays for older ones and each path accepts only its own format.
+- **Removed or narrowed, deliberately:** older accounts are read-only (no edit, new capsule, replacement link or sender reply); duplicate copies text and details, not attachments or the passphrase condition; a link passphrase is never stored, so it is asked again after a reload; unsent local drafts from before the upgrade are not read.
+- **File names, types and captions are inside the encrypted letter**; the server gets `attachment` and a broad type.
+- **Small server additions:** `GET /v1/system/protocol`, `hasPassword` on the user, `contentDocEnc` on the guest capsule response, multipart part errors are client errors.
+- **Release order:** API before web (the previous API's CORS refuses `TC-Protocol`); roll back web before API.
+- **Verified:** unit and integration suites, builds, a browser run against local API/database/S3 stand-in, migration rehearsal on a replica made by the previous release. **Not verified:** real R2, real production data, Google sign-in in a browser, Android against v2.
+- **Blocking cutover:** independent cryptographic review; real R2 test; owner approval. Runbook: `deploy/oracle/docs/ZERO-ACCESS-CUTOVER.md`.
+
 ## Environment setup checklist (from 05 §env master list — tick as configured)
 - [x] Local: Node 20+ (v24 installed, .nvmrc pins 20 for consistency), pnpm 9, Docker
 - [x] GitHub repo created — github.com/nottherealalanturing/timelycapsule (old legacy content wiped per founder decision, main branch clean)
@@ -3546,3 +3583,20 @@ Recorded because M4's snapshot and M5's allowances both depend on it: Guest = 5 
 - [ ] Oracle/Hetzner VM, B2, healthchecks.io, UptimeRobot, Sentry, PostHog (before T-19)
 - [ ] Expo/Play/Apple/Firebase (before T-23)
 - [ ] Stripe (before T-30)
+
+## 2026-12-14 — release readiness (uncommitted, nothing deployed). NOT ready for cutover.
+Done: Android app on format v2 (JS verified on a Pixel 7 emulator through a repackaged preview APK); outage no longer
+signs the app out; web and app show a retry, not "no capsule", when the server is unreachable; R2 check extended and
+passed against a local stand-in only (deploy/oracle/docs/R2-VERIFICATION.md); rehearsal extended (REHEARSE_APP=1),
+passed on a synthetic replica only; runbooks updated. Decision: `TC_PAUSE_EXEMPT_IPS` for the smoke test, so
+creation is never opened to the public while paused.
+Blockers: independent crypto review; real R2 test token; rehearsal on a real backup (needs approval); native Android
+build (Gradle needs dependencies downloaded; `modules/tc-aead` never compiled, so attachment speed unchanged);
+no physical Android or iOS test; Android release signing.
+
+## 2026-12-15 — verification pass (uncommitted; nothing deployed). Still NOT ready for cutover.
+Native Android module compiled and ran on the Pixel 7 emulator (identical bytes to portable, tampering rejected, ~300x
+faster). Fixed: guest-claim list race (mobile), earlier outage sign-out. Pause exemption checked through real Caddy
+(spoofed headers refused). The one API test failure was my own mid-run edit. Review package r3 built (private, unsent).
+Remaining blockers: independent crypto review, real R2, real-backup rehearsal, physical-device and iOS checks,
+Android release signing.

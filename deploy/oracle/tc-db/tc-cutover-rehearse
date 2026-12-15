@@ -1,0 +1,103 @@
+#!/bin/bash
+# tc-cutover-rehearse: run the release's database migration on a COPY of a backup and prove nothing was lost.
+#   usage: tc-cutover-rehearse <backup-dir> [<name>]     (the same files tc-pg-restore-drill reads)
+# Run on the Mac from a checkout of the release, with dependencies installed. Never on tc-db.
+# Works only on a throwaway PostgreSQL container published on 127.0.0.1, removed on exit (KEEP=1 leaves it).
+# Prints counts, ids, dates and hashes; never capsule content, tokens, keys or addresses.
+# The migration runs with an emptied environment, and the script refuses if apps/api/.env exists, so no
+# storage, mail or database credential from this machine can reach the copy.
+#   REHEARSE_APP=1     also start API, worker and scheduler on the copy with a throwaway object store, and run
+#                      the new-format end-to-end checks (needs Docker image chrislusf/seaweedfs)
+#   EXPECT_GUEST_UNLOCK  date of the guest capsule that must survive (default 2027-01-16; empty to skip)
+set -uo pipefail
+D=${1:?usage: tc-cutover-rehearse <backup-dir> [<name>]}
+REPO=$(cd "$(dirname "$0")/../../.." && pwd)
+IMG=${PG_IMAGE:-postgres@sha256:5264710be20f409750ac6dc4e5706dcef929c87e241605463f0f9aefa932a8d9}
+name=${2:-$(cd "$D" && ls -1t ./*.dump 2>/dev/null | head -1 | sed 's#^\./##; s#\.dump$##')}
+[ -n "$name" ] && [ -f "$D/$name.dump" ] || { echo "FAIL: no dump in $D"; exit 2; }
+EXPECT=${EXPECT_GUEST_UNLOCK-2027-01-16}
+C=tc-rehearse-$$
+S3C=tc-rehearse-s3-$$
+pids=()
+[ -e "$REPO/apps/api/.env" ] && { echo "FAIL: apps/api/.env exists; the API would load it. Use a clean checkout."; exit 2; }
+clean(){ env -i PATH="$PATH" HOME="$W" NODE_ENV=development "$@"; }
+W=$(mktemp -d)
+fail=0; ok(){ echo "  ok   $*"; }; bad(){ echo "  FAIL $*"; fail=1; }
+cleanup(){ for p in "${pids[@]:-}"; do [ -n "$p" ] && kill "$p" 2>/dev/null; done; docker rm -f "$S3C" >/dev/null 2>&1; rm -rf "$W"; [ "${KEEP:-0}" = 1 ] && { echo "kept: container $C (remove with: docker rm -f $C)"; return; }; docker rm -f "$C" >/dev/null 2>&1; }
+trap cleanup EXIT
+
+docker run -d --name "$C" -p 127.0.0.1::5432 --tmpfs /var/lib/postgresql/data -e POSTGRES_USER=tc_admin -e POSTGRES_PASSWORD=drill-dummy "$IMG" >/dev/null || { echo "FAIL: cannot start scratch postgres"; exit 1; }
+for _ in $(seq 1 60); do docker exec "$C" pg_isready -h 127.0.0.1 -U tc_admin -q 2>/dev/null && break; sleep 1; done
+PORT=$(docker port "$C" 5432/tcp | head -1 | sed 's/.*://')
+px(){ docker exec -i "$C" psql -U tc_admin -d timelycapsule -v ON_ERROR_STOP=1 -qtA "$@"; }
+docker exec "$C" psql -U tc_admin -d postgres -qc "create role tc_app login password 'drill-dummy'" -c "create database timelycapsule owner tc_app" >/dev/null || { echo "FAIL: setup"; exit 1; }
+docker exec -i "$C" pg_restore -U tc_admin -d timelycapsule --no-owner --no-privileges --role=tc_app --exit-on-error < "$D/$name.dump" && ok "restored $name" || { bad "restore"; exit 1; }
+
+# The columns that exist BEFORE the migration; both snapshots hash exactly these, row by row.
+px -c "select table_schema, table_name, string_agg(quote_ident(column_name), ',' order by ordinal_position)
+         from information_schema.columns where table_schema in ('public','drizzle') and table_name <> '__drizzle_migrations'
+         group by 1,2 order by 1,2" -F '|' > "$W/columns"
+snapshot(){
+  while IFS='|' read -r s t cols; do
+    px -c "select '$s.$t', count(*), coalesce(md5(string_agg(h, '' order by h)), '-') from (select md5(row($cols)::text) as h from \"$s\".\"$t\") x" -F ' ' < /dev/null || return 1
+  done < "$W/columns"
+}
+snapshot > "$W/before" || { bad "snapshot before"; exit 1; }
+DBURL="postgres://tc_app:drill-dummy@127.0.0.1:$PORT/timelycapsule"
+migrate(){ (cd "$REPO/apps/api" && clean DATABASE_URL="$DBURL" node_modules/.bin/tsx src/db/migrate.ts >"$W/migrate.log" 2>&1); }
+migrate && ok "migration applied as tc_app" || { bad "migration failed"; tail -5 "$W/migrate.log"; exit 1; }
+snapshot > "$W/after" || { bad "snapshot after"; exit 1; }
+if diff "$W/before" "$W/after" >/dev/null; then ok "every existing row is byte-for-byte unchanged: $(awk '{n+=$2} END {print NR" tables, "n" rows"}' "$W/before")"; else bad "rows changed:"; diff "$W/before" "$W/after" | head; fi
+awk '$2>0 {print "       "$1" rows="$2" md5="$3}' "$W/before"
+
+guards=$(px -c "select count(*) filter (where tgenabled='O') || '/' || count(*) from pg_trigger where tgname like 'tc_guard%'")
+[ "$guards" = "2/2" ] && ok "database guards present and enabled ($guards)" || bad "guards: $guards"
+ledger=$(px -c "select count(*) from drizzle.__drizzle_migrations")
+migrate && [ "$(px -c "select count(*) from drizzle.__drizzle_migrations")" = "$ledger" ] && ok "running the migration again changes nothing" || bad "second migration run"
+
+n=$(px -c "select count(*) from users where (master_key_wrap is not null or recovery_key_wrap is not null) is distinct from (crypto_version = 'legacy') or crypto_version not in ('none','legacy')")
+[ "$n" = 0 ] && ok "every account classified: with older keys 'legacy', without 'none'" || bad "$n accounts wrongly classified"
+px -c "select '  rows: replies='||(select count(*) from capsule_replies)||' versions='||(select count(*) from capsule_versions)||' guest sessions='||(select count(*) from guest_sessions)||' guest capsules='||(select count(*) from capsules where guest_session_id is not null)"
+px -c "select '  files: '||status||' '||count(*)||' bytes='||coalesce(sum(size_bytes),0) from media_items group by status order by status"
+echo "  accounts by key scheme:"; px -c "select '       '||crypto_version||' '||count(*) from users group by crypto_version order by crypto_version"
+echo "  capsules:"; px -c "select '       '||left(id::text,8)||' '||state||' guest='||(guest_session_id is not null)||' unlock='||coalesce(unlock_at::date::text,'-')||' letter='||coalesce(octet_length(content_doc_enc)::text,'-')||'B' from capsules order by created_at"
+echo "  pending jobs:"; px -c "select '       '||kind||' '||count(*)||' next='||min(run_at)::date from scheduled_actions where state='pending' group by kind order by kind"
+if [ -n "$EXPECT" ]; then
+  n=$(px -c "select count(*) from capsules c join scheduled_actions a on a.subject_id=c.id and a.kind='capsule_unlock' and a.state='pending'
+             where c.state='sealed' and c.guest_session_id is not null and c.unlock_at::date='$EXPECT' and a.run_at=c.unlock_at")
+  [ "$n" = 1 ] && ok "guest capsule unlocking $EXPECT: sealed, with its unlock job" || bad "guest capsule unlocking $EXPECT: found $n"
+fi
+if [ "${REHEARSE_APP:-0}" = 1 ]; then
+  echo "  application on the copy:"
+  original(){ px -c "select md5(coalesce(string_agg(md5(c::text), '' order by id), '')) from capsules c where created_at < '$START'"; }
+  START=$(px -c "select now()")
+  # On the copy only, after the comparisons above: nothing from the real data may notify anyone or run.
+  px -c "delete from push_tokens; update scheduled_actions set state='cancelled' where state='pending'" >/dev/null || { bad "neutralise copy"; exit 1; }
+  kept=$(original)
+  cat > "$W/s3.json" <<'JSON'
+{"identities":[{"name":"tc","credentials":[{"accessKey":"rehearsal","secretKey":"rehearsal-dummy"}],"actions":["Admin","Read","Write","List","Tagging"]}]}
+JSON
+  docker run -d --name "$S3C" -p 127.0.0.1::8333 -v "$W/s3.json:/etc/s3.json:ro" chrislusf/seaweedfs:latest server -s3 -s3.port=8333 -s3.config=/etc/s3.json -dir=/data >/dev/null || { bad "object store"; exit 1; }
+  S3PORT=$(docker port "$S3C" 8333/tcp | head -1 | sed 's/.*://')
+  API_PORT=${API_PORT:-4555}
+  node "$REPO/apps/api/scripts/generate-jwt-keys.mjs" > "$W/jwt.env"
+  app_env=(TC_V2=on PORT="$API_PORT" SCHEDULER_TICK_MS=1000 DATABASE_URL="$DBURL" R2_ACCOUNT_ID=local R2_ACCESS_KEY_ID=rehearsal
+           R2_SECRET_ACCESS_KEY=rehearsal-dummy R2_ENDPOINT="http://127.0.0.1:$S3PORT" R2_BUCKET_MEDIA=tc-rehearsal
+           S3_ENDPOINT="http://127.0.0.1:$S3PORT" S3_BUCKET=tc-rehearsal S3_ACCESS_KEY=rehearsal S3_SECRET_KEY=rehearsal-dummy
+           API_URL="http://127.0.0.1:$API_PORT" APP_URL=http://localhost:3001 TC_E2E_DISPOSABLE=yes)
+  while IFS= read -r line; do case $line in JWT_*=*) app_env+=("$line");; esac; done < "$W/jwt.env"
+  (cd "$REPO/apps/api" && for _ in $(seq 1 60); do clean "${app_env[@]}" node -e 'const {S3Client,CreateBucketCommand}=require("@aws-sdk/client-s3");const e=process.env;new S3Client({region:"auto",endpoint:e.S3_ENDPOINT,forcePathStyle:true,credentials:{accessKeyId:e.S3_ACCESS_KEY,secretAccessKey:e.S3_SECRET_KEY}}).send(new CreateBucketCommand({Bucket:e.S3_BUCKET})).catch(()=>process.exit(1))' 2>/dev/null && break; sleep 1; done)
+  for p in index worker scheduler; do
+    (cd "$REPO/apps/api" && exec env -i PATH="$PATH" HOME="$W" NODE_ENV=development "${app_env[@]}" node_modules/.bin/tsx "src/$p.ts" > "$W/$p.log" 2>&1) &
+    pids+=($!)
+  done
+  for _ in $(seq 1 60); do curl -sf -o /dev/null "http://127.0.0.1:$API_PORT/health" && break; sleep 1; done
+  if (cd "$REPO/apps/api" && clean "${app_env[@]}" node_modules/.bin/tsx scripts/verify-v2-end-to-end.ts > "$W/e2e.log" 2>&1); then
+    ok "new-format checks on the copy: $(grep -E '^PASS' "$W/e2e.log")"
+  else
+    bad "new-format checks"; grep -E '^ok|Error|->' "$W/e2e.log" | tail -8
+  fi
+  [ "$(original)" = "$kept" ] && ok "no capsule that existed before was changed by them" || bad "an existing capsule changed"
+fi
+[ $fail = 0 ] && echo "RESULT: PASS" || echo "RESULT: FAIL"
+exit $fail
