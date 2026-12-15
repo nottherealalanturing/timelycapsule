@@ -11,6 +11,9 @@ import { ApiClientError, capsulesApi, collectionsApi, favoritesApi, mediaApi, re
 import { ReplacementLink } from '../../../../components/capsule/ReplacementLink';
 import { canReplaceLink } from '../../../../lib/link-recovery';
 import { useAuth } from '../../../../lib/auth-context';
+import { useKeys } from '../../../../lib/keys-context';
+import { duplicateCapsule } from '../../../../lib/v2/duplicate';
+import { LEGACY_READ_ONLY } from '../../../../components/KeyGate';
 import { CustodyTerms } from '../../../../components/capsule/CustodyTerms';
 import { LetterRecord } from '../../../../components/capsule/LetterRecord';
 import { appFrame } from '../../../../components/page-frame';
@@ -63,6 +66,7 @@ export default function CapsuleDetailPage() {
   const router = useRouter();
   const queryClient = useQueryClient();
   const { user } = useAuth();
+  const { keys } = useKeys();
   const { show } = useToast();
   const [extendOpen, setExtendOpen] = useState(false);
   const [withdrawOpen, setWithdrawOpen] = useState(false);
@@ -314,7 +318,7 @@ export default function CapsuleDetailPage() {
                 <span className="flex items-baseline gap-3">
                   <span className="text-[length:var(--text-caption)] text-secondary">{r.status.replace(/_/g, ' ')}</span>
                   {capsule && canReplaceLink(capsule, r) ? (
-                    <ReplacementLink capsule={capsule} recipient={r} senderName={user?.displayName ?? 'Someone'} />
+                    user?.cryptoVersion === 'legacy' ? null : <ReplacementLink capsule={capsule} recipient={r} senderName={user?.displayName ?? 'Someone'} />
                   ) : null}
                 </span>
               </li>
@@ -369,12 +373,13 @@ export default function CapsuleDetailPage() {
           <QuietAction onClick={() => setTagsOpen(true)}>Tags</QuietAction>
           <QuietAction onClick={() => setCollectionsOpen(true)}>Add to collection</QuietAction>
           <QuietAction
-            onClick={() =>
-              void runAction(
-                () => capsulesApi.duplicate(id).then((r) => router.push(`/capsule/${r.capsule.id}/edit`)),
-                'Duplicated',
-              )
-            }
+            onClick={() => {
+              if (keys?.kind !== 'v2') {
+                show(keys?.kind === 'legacy' || user?.cryptoVersion === 'legacy' ? LEGACY_READ_ONLY : 'Open the letter first (“Read it”), then duplicate it.');
+                return;
+              }
+              void runAction(() => duplicateCapsule(keys, id).then((copyId) => router.push(`/capsule/${copyId}/edit`)), 'Duplicated');
+            }}
           >
             Duplicate
           </QuietAction>

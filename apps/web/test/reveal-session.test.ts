@@ -78,6 +78,14 @@ describe('loadReveal', () => {
     expect(tab.size()).toBe(1);
   });
 
+  it.each([0, 503])('no answer or a server fault (%i) is unreachable, and keeps a good proof', async (status) => {
+    const tab = memory();
+    saveIdentityProof(LINK, PROOF, Date.now(), tab);
+    const out = await loadReveal(LINK, { identityGate: PROOF }, rejects(new ApiClientError('internal_error', 'no answer', status)), tab);
+    expect(out).toEqual({ kind: 'unreachable' });
+    expect(tab.size()).toBe(1);
+  });
+
   it('a network failure is not-found as before and does not discard a good proof', async () => {
     const tab = memory();
     saveIdentityProof(LINK, PROOF, Date.now(), tab);

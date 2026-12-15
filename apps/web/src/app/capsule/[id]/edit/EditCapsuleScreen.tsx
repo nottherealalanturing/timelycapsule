@@ -2,7 +2,7 @@
 
 import { useSearchParams } from 'next/navigation';
 import { Suspense } from 'react';
-import { MasterKeyGate } from '../../../../components/MasterKeyGate';
+import { KeyGate } from '../../../../components/KeyGate';
 import { Composer } from '../../../../components/composer/Composer';
 import { useRouteParam } from '../../../../lib/use-route-param';
 
@@ -26,10 +26,10 @@ export default function EditCapsulePage() {
   const id = useRouteParam('/capsule/:id/edit');
 
   return (
-    <MasterKeyGate>
+    <KeyGate forWriting>
       <Suspense fallback={null}>
         <EditCapsuleInner id={id} />
       </Suspense>
-    </MasterKeyGate>
+    </KeyGate>
   );
 }

@@ -1,62 +1,60 @@
 'use client';
 
 import type { Capsule, PatchCapsuleRequest } from '@tc/contracts';
+import { fromBase64Url, toBase64Url } from '@tc/crypto';
 import {
-  decryptBytes,
-  encodeCapsuleKeyForLink,
-  encryptBytes,
-  generateCapsuleKey,
-  unwrapCapsuleKeyForOwner,
-  wrapCapsuleKeyForOwner,
-  wrapCapsuleKeyWithPassphrase,
-} from '@tc/crypto';
+  buildSealedLetter,
+  buildShareLink,
+  decryptLocalDraft,
+  encryptAttachment as sealAttachment,
+  encryptLetter,
+  encryptLocalDraft,
+  newCapsuleKey,
+  openCapsuleKey,
+  openOwnerLetter,
+  RAW_KEY_OVERHEAD,
+  StaleDraftError,
+  type DraftPin,
+  type PassphraseChoice,
+  type UnlockedKeys,
+} from '@tc/crypto/v2';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { track } from './analytics';
-import { ApiClientError, capsulesApi, recipientsApi } from './api-client';
-import { decodeIvCiphertext, encodeIvCiphertext } from './capsule-crypto';
-import { useMasterKey } from './master-key-context';
-import { buildRecipientLink } from './share-links';
+import { ApiClientError, capsulesApi, mediaApi, recipientsApi } from './api-client';
+import { useKeys } from './keys-context';
+import { readFiles, sealableLetter, storedDigest, type FileInfo, type LetterFiles } from './v2/letter';
+import { forgetPin, loadPin, savePin } from './v2/pins';
 
 import { emptyEnvelope, readEnvelope } from './letter-envelope';
 
 /**
  * `contentDoc` holds a `LetterEnvelope` — the TipTap document plus anything
  * else that is *content* and therefore has to be encrypted with it, currently
- * place-as-memory. Capsules written before V2 hold a bare document here;
- * `readEnvelope` accepts both, so there is nothing to migrate.
+ * place-as-memory.
  */
 const EMPTY_DOC = emptyEnvelope();
 
-function draftCacheKey(capsuleId: string): string {
-  return `tc:draft:${capsuleId}`;
-}
+/** The unsent copy kept against a refresh. Encrypted: only this account's unlocked keys can read it. */
+const draftCacheKey = (capsuleId: string) => `tc:draft2:${capsuleId}`;
 
 interface DraftCache {
   contentDoc: unknown;
+  files: LetterFiles;
   patch: PatchCapsuleRequest;
-  savedAt: string;
 }
 
-function readCache(capsuleId: string): DraftCache | null {
-  if (typeof window === 'undefined') return null;
+async function readCache(keys: UnlockedKeys, capsuleId: string): Promise<DraftCache | null> {
   const raw = localStorage.getItem(draftCacheKey(capsuleId));
   if (!raw) return null;
   try {
-    return JSON.parse(raw) as DraftCache;
+    const bytes = await decryptLocalDraft(keys, capsuleId, fromBase64Url(raw));
+    return JSON.parse(new TextDecoder().decode(bytes)) as DraftCache;
   } catch {
     return null;
   }
 }
 
-function writeCache(capsuleId: string, cache: DraftCache): void {
-  if (typeof window === 'undefined') return;
-  localStorage.setItem(draftCacheKey(capsuleId), JSON.stringify(cache));
-}
-
-function clearCache(capsuleId: string): void {
-  if (typeof window === 'undefined') return;
-  localStorage.removeItem(draftCacheKey(capsuleId));
-}
+const clearCache = (capsuleId: string) => localStorage.removeItem(draftCacheKey(capsuleId));
 
 /**
  * recipientId -> the one-time raw access token returned by `POST
@@ -134,10 +132,25 @@ export interface CapsuleDraft {
   setContentDoc: (doc: unknown) => void;
   /** Flushes any pending autosave immediately — call before seal/navigation. */
   flush: () => Promise<void>;
-  /** Encrypts arbitrary bytes (e.g. a media file) under this capsule's key — `iv` prefixed to the returned buffer so the recipient only needs the one blob to decrypt. */
-  encryptForCapsule: (bytes: Uint8Array) => Promise<Uint8Array>;
-  /** Wraps this capsule's key under a passphrase (Passphrase Seal) — base64, safe to send to the server. */
-  wrapForPassphrase: (passphrase: string) => Promise<string>;
+  /** Set when the server offers an older version of the letter than this device has seen. Nothing is saved until resolved. */
+  stale: boolean;
+  /** Accept what the server holds. The person asks for this; it is never automatic. */
+  acceptServerVersion: () => void;
+  /** File names, types and notes, which travel inside the encrypted letter. */
+  files: LetterFiles;
+  setFile: (mediaId: string, info: FileInfo | null) => void;
+  /** How large a file will be once encrypted, for the upload ticket. */
+  encryptedSize: (plainBytes: number) => number;
+  /** Encrypts a file for this capsule. The server's id for it is bound into the result, so the ticket comes first. */
+  encryptAttachment: (mediaId: string, bytes: Uint8Array) => Promise<Uint8Array>;
+  /**
+   * Protects recipient links with a passphrase. It is held in memory only, never sent: after a reload it has to be
+   * entered again before sealing.
+   */
+  linkPassphrase: PassphraseChoice | null;
+  setLinkPassphrase: (choice: PassphraseChoice | null) => void;
+  /** Writes the final letter, with the list of what is enclosed, and seals it. */
+  seal: () => Promise<void>;
   /**
    * Remembers a just-created recipient's one-time raw access token — call
    * right after `recipientsApi.create` resolves, while the token is still
@@ -161,7 +174,7 @@ export interface CapsuleDraft {
    * one-time access tokens, so the owner can hand them over themselves. Makes no request and sends
    * nothing anywhere.
    */
-  buildShareLinks: () => { recipientId: string; link: string }[];
+  buildShareLinks: () => Promise<{ recipientId: string; link: string }[]>;
   /** Drops the saved one-time tokens once the owner has been through the share step. */
   forgetShareTokens: (capsuleId: string) => void;
 }
@@ -177,103 +190,144 @@ const AUTOSAVE_IDLE_MS = 3000;
  * separate "draft key"; drafts and sealed capsules share one capsule key).
  */
 export function useCapsuleDraft(capsuleId: string | null): CapsuleDraft {
-  const { masterKey } = useMasterKey();
+  const { keys } = useKeys();
+  const owner = keys?.kind === 'v2' ? keys : null;
   const [capsule, setCapsule] = useState<Capsule | null>(null);
   const [contentDoc, setContentDocState] = useState<unknown>(EMPTY_DOC);
+  const [files, setFilesState] = useState<LetterFiles>({});
   const [loading, setLoading] = useState(true);
   const [ready, setReady] = useState(false);
+  const [stale, setStale] = useState(false);
+  const [reload, setReload] = useState(0);
   const [autosaveStatus, setAutosaveStatus] = useState<AutosaveStatus>('idle');
   const [saveRejection, setSaveRejection] = useState<ApiClientError | null>(null);
+  const [linkPassphrase, setLinkPassphrase] = useState<PassphraseChoice | null>(null);
 
   const capsuleKeyRef = useRef<Uint8Array | null>(null);
+  /** The version the server holds, as far as this device knows: what the next write replaces. */
+  const pinRef = useRef<DraftPin | null>(null);
+  const filesRef = useRef<LetterFiles>({});
   const pendingPatchRef = useRef<PatchCapsuleRequest>({});
-  // recipientId -> one-time raw access token, mirrored to localStorage (see
-  // readRecipientTokens/writeRecipientTokens above) — the capsule key itself
-  // (used to build the `#k=` link fragment) still never leaves this hook and
-  // never reaches the server, per T-14's decisions log.
   const recipientTokensRef = useRef<Map<string, string>>(new Map());
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  // Guards against overlapping autosave requests: without this, a slow
-  // in-flight PATCH (e.g. from an earlier radio click) can resolve after a
-  // newer one and unconditionally overwrite local state with its stale
-  // response, silently reverting fields the user just changed. Chaining
-  // behind the current save — then re-running once it clears, to pick up
-  // whatever landed in pendingPatchRef meanwhile — keeps requests strictly
-  // serialized instead of racing.
+  // Saves are serialized: a slow earlier request must not overwrite a newer one.
   const savePromiseRef = useRef<Promise<void> | null>(null);
-  // TipTap's useEditor only binds `onUpdate` once (its options aren't
-  // re-read every render), so anything that callback reaches only ever
-  // sees whatever closure existed at that first bind. setContentDocState
-  // itself is fine (useState setters are always current), but anything
-  // derived FROM contentDoc inside a useCallback (runAutosave, cacheLocally)
-  // would otherwise close over a stale value forever. Mirroring contentDoc
-  // into a ref, updated synchronously alongside the state, sidesteps this —
-  // those callbacks read contentDocRef.current instead of the state value.
+  const cacheChainRef = useRef<Promise<void>>(Promise.resolve());
+  // TipTap binds `onUpdate` once, so callbacks read these refs rather than state.
   const contentDocRef = useRef<unknown>(EMPTY_DOC);
   const contentAddedFiredRef = useRef(false);
   const scheduleSetFiredRef = useRef(false);
 
   // --- Load + capsule-key bootstrap ---
   useEffect(() => {
-    if (!capsuleId || !masterKey) return;
+    if (!capsuleId || !owner) return;
     let cancelled = false;
 
     (async () => {
       setLoading(true);
+      setStale(false);
       const { capsule: loaded } = await capsulesApi.get(capsuleId);
+      const served = (await mediaApi.list(capsuleId)).data.filter((m) => m.status === 'ready' || m.status === 'released');
       if (cancelled) return;
 
-      let capsuleKey: Uint8Array;
       if (loaded.ownerKeyWrap) {
-        capsuleKey = await unwrapCapsuleKeyForOwner(loaded.ownerKeyWrap, masterKey);
+        capsuleKeyRef.current = await openCapsuleKey(owner, capsuleId, loaded.ownerKeyWrap);
       } else {
-        capsuleKey = generateCapsuleKey();
-        const ownerKeyWrap = await wrapCapsuleKeyForOwner(capsuleKey, masterKey);
-        const { capsule: patched } = await capsulesApi.patch(capsuleId, { ownerKeyWrap });
+        const made = await newCapsuleKey(owner, capsuleId);
+        const { capsule: patched } = await capsulesApi.patch(capsuleId, { ownerKeyWrap: made.ownerKeyWrap });
         loaded.ownerKeyWrap = patched.ownerKeyWrap;
+        capsuleKeyRef.current = made.capsuleKey;
       }
-      capsuleKeyRef.current = capsuleKey;
       recipientTokensRef.current = readRecipientTokens(capsuleId);
 
-      const cached = readCache(capsuleId);
-      if (cached) {
-        // Local edits always win over the server's last-synced snapshot —
-        // this is what makes "refresh mid-edit loses nothing" true even if
-        // the 3s autosave debounce hadn't fired yet before the refresh.
-        setCapsule({ ...loaded, ...cached.patch });
-        contentDocRef.current = cached.contentDoc;
-        setContentDocState(cached.contentDoc);
-        pendingPatchRef.current = cached.patch;
-      } else if (loaded.contentDocEnc) {
-        const { iv, ciphertext } = decodeIvCiphertext(loaded.contentDocEnc);
-        const plaintext = await decryptBytes(capsuleKey, iv, ciphertext);
-        const envelope = readEnvelope(JSON.parse(new TextDecoder().decode(plaintext)));
-        setCapsule(loaded);
-        contentDocRef.current = envelope;
-        setContentDocState(envelope);
-      } else {
-        setCapsule(loaded);
-        contentDocRef.current = EMPTY_DOC;
-        setContentDocState(EMPTY_DOC);
+      let doc: unknown = EMPTY_DOC;
+      let savedFiles: LetterFiles = {};
+      try {
+        const opened = await openOwnerLetter(
+          owner,
+          capsuleId,
+          { state: loaded.state, ownerKeyWrap: loaded.ownerKeyWrap!, contentDocEnc: loaded.contentDocEnc },
+          served.map((m) => ({ id: m.id, released: m.status === 'released' })),
+          loadPin(capsuleId),
+        );
+        pinRef.current = opened.pin;
+        if (opened.pin) savePin(opened.pin);
+        if (opened.letter) {
+          doc = readEnvelope(opened.letter);
+          savedFiles = readFiles(opened.letter);
+        }
+      } catch (err) {
+        if (!(err instanceof StaleDraftError)) throw err;
+        setStale(true);
+        setLoading(false);
+        return;
       }
+
+      // Unsent local edits win over the last synced version: a refresh mid-edit loses nothing.
+      const cached = await readCache(owner, capsuleId);
+      if (cancelled) return;
+      if (cached) {
+        doc = cached.contentDoc;
+        savedFiles = { ...savedFiles, ...cached.files };
+        pendingPatchRef.current = cached.patch;
+      }
+      setCapsule({ ...loaded, ...cached?.patch } as Capsule);
+      contentDocRef.current = doc;
+      setContentDocState(doc);
+      filesRef.current = savedFiles;
+      setFilesState(savedFiles);
 
       setLoading(false);
       setReady(true);
-    })();
+    })().catch(() => {
+      if (!cancelled) setAutosaveStatus('error');
+    });
 
     return () => {
       cancelled = true;
     };
-  }, [capsuleId, masterKey]);
+  }, [capsuleId, owner, reload]);
+
+  const acceptServerVersion = useCallback(() => {
+    if (!capsuleId) return;
+    forgetPin(capsuleId);
+    clearCache(capsuleId);
+    setReload((n) => n + 1);
+  }, [capsuleId]);
+
+  /** Encrypts and stores one version of the letter, naming the one it replaces. */
+  const writeLetter = useCallback(
+    async (patchToSend: PatchCapsuleRequest): Promise<Capsule> => {
+      const id = capsuleId!;
+      const written = await encryptLetter(capsuleKeyRef.current!, id, sealableLetter(contentDocRef.current, filesRef.current), pinRef.current);
+      try {
+        const { capsule: updated } = await capsulesApi.patch(id, {
+          ...patchToSend,
+          contentDocEnc: written.contentDocEnc,
+          baseContentSha256: pinRef.current?.hash ?? null,
+        });
+        pinRef.current = written.pin;
+        savePin(written.pin);
+        return updated;
+      } catch (err) {
+        // The server may have stored this write and lost the reply.
+        if (err instanceof ApiClientError && err.code === 'stale_write') {
+          const { capsule: current } = await capsulesApi.get(id);
+          if (current.contentDocEnc && (await storedDigest(current.contentDocEnc)) === written.pin.hash) {
+            pinRef.current = written.pin;
+            savePin(written.pin);
+            return current;
+          }
+        }
+        throw err;
+      }
+    },
+    [capsuleId],
+  );
 
   const runAutosave = useCallback((): Promise<void> => {
     if (!capsuleId || !capsuleKeyRef.current) return Promise.resolve();
-    // A save is already in flight — chain behind it rather than firing a
-    // second overlapping request; the in-flight run's own loop below picks
-    // up whatever patch() calls arrive while we wait.
-    if (savePromiseRef.current) {
-      return savePromiseRef.current;
-    }
+    if (savePromiseRef.current) return savePromiseRef.current;
 
     const run = (async () => {
       let rerun = true;
@@ -282,27 +336,18 @@ export function useCapsuleDraft(capsuleId: string | null): CapsuleDraft {
         const patchToSend = pendingPatchRef.current;
         setAutosaveStatus('saving');
         try {
-          const doc = new TextEncoder().encode(JSON.stringify(contentDocRef.current));
-          const { iv, ciphertext } = await encryptBytes(capsuleKeyRef.current!, doc);
-          const contentDocEnc = encodeIvCiphertext(iv, ciphertext);
-
-          const { capsule: updated } = await capsulesApi.patch(capsuleId, { ...patchToSend, contentDocEnc });
+          const updated = await writeLetter(patchToSend);
           setCapsule(updated);
-          // Only clear the fields this request actually sent — anything
-          // patch() merged in after we captured patchToSend stays pending
-          // for the next iteration rather than being dropped.
           for (const key of Object.keys(patchToSend)) {
             delete (pendingPatchRef.current as Record<string, unknown>)[key];
           }
+          await cacheChainRef.current;
           clearCache(capsuleId);
           setSaveRejection(null);
           setAutosaveStatus('saved');
           rerun = Object.keys(pendingPatchRef.current).length > 0;
         } catch (err) {
-          // 4xx means the server understood and refused. Retrying identical
-          // bytes cannot change that answer, so it is not reported as if it
-          // could — and the reason is kept so the composer can point at the
-          // field that needs changing.
+          // A 4xx will not change on retry, so it is stated rather than retried silently.
           const refused = err instanceof ApiClientError && err.status >= 400 && err.status < 500;
           setSaveRejection(refused ? (err as ApiClientError) : null);
           setAutosaveStatus(refused ? 'rejected' : 'error');
@@ -313,20 +358,26 @@ export function useCapsuleDraft(capsuleId: string | null): CapsuleDraft {
 
     savePromiseRef.current = run;
     return run;
-  }, [capsuleId]);
+  }, [capsuleId, writeLetter]);
 
   const scheduleAutosave = useCallback(() => {
     if (timerRef.current) clearTimeout(timerRef.current);
     setAutosaveStatus('pending');
-    timerRef.current = setTimeout(() => {
-      void runAutosave();
-    }, AUTOSAVE_IDLE_MS);
+    timerRef.current = setTimeout(() => void runAutosave(), AUTOSAVE_IDLE_MS);
   }, [runAutosave]);
 
   const cacheLocally = useCallback(() => {
-    if (!capsuleId) return;
-    writeCache(capsuleId, { contentDoc: contentDocRef.current, patch: pendingPatchRef.current, savedAt: new Date().toISOString() });
-  }, [capsuleId]);
+    if (!capsuleId || !owner) return;
+    const snapshot = JSON.stringify({ contentDoc: contentDocRef.current, files: filesRef.current, patch: pendingPatchRef.current });
+    cacheChainRef.current = cacheChainRef.current
+      .then(async () => {
+        const blob = await encryptLocalDraft(owner, capsuleId, new TextEncoder().encode(snapshot));
+        localStorage.setItem(draftCacheKey(capsuleId), toBase64Url(blob));
+      })
+      .catch(() => {
+        // Storage full or refused: the autosave still runs.
+      });
+  }, [capsuleId, owner]);
 
   const patch = useCallback(
     (fields: PatchCapsuleRequest) => {
@@ -345,8 +396,7 @@ export function useCapsuleDraft(capsuleId: string | null): CapsuleDraft {
   const setContentDoc = useCallback(
     (doc: unknown) => {
       const written = readEnvelope(doc);
-      const isBlank =
-        JSON.stringify(written.doc) === JSON.stringify(EMPTY_DOC.doc) && written.writtenAt === null;
+      const isBlank = JSON.stringify(written.doc) === JSON.stringify(EMPTY_DOC.doc) && written.writtenAt === null;
       if (!contentAddedFiredRef.current && !isBlank) {
         contentAddedFiredRef.current = true;
         track('content_added');
@@ -359,31 +409,64 @@ export function useCapsuleDraft(capsuleId: string | null): CapsuleDraft {
     [cacheLocally, scheduleAutosave],
   );
 
+  const setFile = useCallback(
+    (mediaId: string, info: FileInfo | null) => {
+      const next = { ...filesRef.current };
+      if (info) next[mediaId] = info;
+      else delete next[mediaId];
+      filesRef.current = next;
+      setFilesState(next);
+      cacheLocally();
+      scheduleAutosave();
+    },
+    [cacheLocally, scheduleAutosave],
+  );
+
   const flush = useCallback(async () => {
     if (timerRef.current) clearTimeout(timerRef.current);
     await runAutosave();
   }, [runAutosave]);
 
-  const encryptForCapsule = useCallback(async (bytes: Uint8Array) => {
-    if (!capsuleKeyRef.current) {
-      throw new Error('Capsule key not ready yet');
-    }
-    const { iv, ciphertext } = await encryptBytes(capsuleKeyRef.current, bytes);
-    // Raw bytes here, not base64 — this blob is uploaded as binary (PUT to
-    // R2), unlike contentDocEnc which travels inside a JSON PATCH body and
-    // therefore needs encodeIvCiphertext's base64 wrapping.
-    const combined = new Uint8Array(iv.length + ciphertext.length);
-    combined.set(iv, 0);
-    combined.set(ciphertext, iv.length);
-    return combined;
-  }, []);
+  const encryptedSize = useCallback((plainBytes: number) => plainBytes + RAW_KEY_OVERHEAD, []);
 
-  const wrapForPassphrase = useCallback(async (passphrase: string) => {
-    if (!capsuleKeyRef.current) {
-      throw new Error('Capsule key not ready yet');
+  const encryptAttachment = useCallback(
+    async (mediaId: string, bytes: Uint8Array) => {
+      if (!capsuleKeyRef.current || !capsuleId) throw new Error('Capsule key not ready yet');
+      return (await sealAttachment(capsuleKeyRef.current, capsuleId, bytes, mediaId)).blob;
+    },
+    [capsuleId],
+  );
+
+  const seal = useCallback(async () => {
+    const id = capsuleId!;
+    await flush();
+    if (pendingPatchRef.current && Object.keys(pendingPatchRef.current).length > 0) {
+      throw new ApiClientError('upload_incomplete', 'Your last changes are not saved yet. Try again in a moment.', 409);
     }
-    return wrapCapsuleKeyWithPassphrase(capsuleKeyRef.current, passphrase);
-  }, []);
+    const media = (await mediaApi.list(id)).data;
+    if (media.some((m) => m.status !== 'ready')) {
+      throw new ApiClientError('upload_incomplete', 'Media is still uploading or processing', 409);
+    }
+    const ordered = [...media].sort((a, b) => a.position - b.position);
+    // Every stored file is fetched, opened and hashed, so the list inside the letter is of what is really there.
+    const final = await buildSealedLetter(
+      capsuleKeyRef.current!,
+      id,
+      sealableLetter(contentDocRef.current, filesRef.current),
+      ordered.map((m) => m.id),
+      async (mediaId) => {
+        const res = await fetch((await mediaApi.view(mediaId)).url);
+        if (!res.ok) throw new Error('An attachment could not be read back');
+        return new Uint8Array(await res.arrayBuffer());
+      },
+      pinRef.current,
+    );
+    await capsulesApi.patch(id, { contentDocEnc: final.contentDocEnc, baseContentSha256: pinRef.current?.hash ?? null });
+    pinRef.current = final.pin;
+    savePin(final.pin);
+    await capsulesApi.seal(id, final.pin.hash);
+    clearCache(id);
+  }, [capsuleId, flush]);
 
   const registerRecipientToken = useCallback(
     (recipientId: string, accessToken: string) => {
@@ -426,14 +509,16 @@ export function useCapsuleDraft(capsuleId: string | null): CapsuleDraft {
     [],
   );
 
-  const buildShareLinks = useCallback((): { recipientId: string; link: string }[] => {
-    if (!capsuleKeyRef.current) return [];
-    const fragment = encodeCapsuleKeyForLink(capsuleKeyRef.current);
-    return Array.from(recipientTokensRef.current.entries()).map(([recipientId, accessToken]) => ({
-      recipientId,
-      link: buildRecipientLink(window.location.origin, accessToken, fragment),
-    }));
-  }, []);
+  const buildShareLinks = useCallback(async () => {
+    const capsuleKey = capsuleKeyRef.current;
+    if (!capsuleKey || !capsuleId) return [];
+    return Promise.all(
+      Array.from(recipientTokensRef.current.entries()).map(async ([recipientId, token]) => ({
+        recipientId,
+        link: await buildShareLink({ origin: window.location.origin, token, capsuleKey, capsuleId, recipientId, passphrase: linkPassphrase }),
+      })),
+    );
+  }, [capsuleId, linkPassphrase]);
 
   const forgetShareTokens = useCallback((id: string) => {
     recipientTokensRef.current.clear();
@@ -445,6 +530,10 @@ export function useCapsuleDraft(capsuleId: string | null): CapsuleDraft {
     forgetShareTokens,
     capsule,
     contentDoc,
+    files,
+    setFile,
+    stale,
+    acceptServerVersion,
     loading,
     ready,
     autosaveStatus,
@@ -452,8 +541,11 @@ export function useCapsuleDraft(capsuleId: string | null): CapsuleDraft {
     patch,
     setContentDoc,
     flush,
-    encryptForCapsule,
-    wrapForPassphrase,
+    encryptedSize,
+    encryptAttachment,
+    linkPassphrase,
+    setLinkPassphrase,
+    seal,
     registerRecipientToken,
     sendAnnounceToAll,
   };

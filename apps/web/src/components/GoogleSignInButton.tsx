@@ -8,7 +8,7 @@ declare global {
     google?: {
       accounts: {
         id: {
-          initialize: (config: { client_id: string; callback: (response: { credential: string }) => void }) => void;
+          initialize: (config: { client_id: string; nonce?: string; callback: (response: { credential: string }) => void }) => void;
           renderButton: (parent: HTMLElement, options: { theme: string; size: string; width?: number }) => void;
         };
       };
@@ -18,6 +18,8 @@ declare global {
 
 export interface GoogleSignInButtonProps {
   onCredential: (idToken: string) => void;
+  /** Carried inside the signed token; used to tie a re-authentication to one key change. */
+  nonce?: string;
 }
 
 /**
@@ -33,7 +35,7 @@ export interface GoogleSignInButtonProps {
  * actual container and re-rendering on resize is the fix that stays correct
  * at any width instead of picking a new number that will drift again.
  */
-export function GoogleSignInButton({ onCredential }: GoogleSignInButtonProps) {
+export function GoogleSignInButton({ onCredential, nonce }: GoogleSignInButtonProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   // Mirrors the latest callback into a ref so the init effect below can stay
   // mount-only ([] deps) without going stale — callers pass a plain inline
@@ -61,6 +63,7 @@ export function GoogleSignInButton({ onCredential }: GoogleSignInButtonProps) {
       if (!initialized) {
         window.google.accounts.id.initialize({
           client_id: clientId!,
+          nonce,
           callback: (response) => onCredentialRef.current(response.credential),
         });
         initialized = true;
@@ -99,7 +102,7 @@ export function GoogleSignInButton({ onCredential }: GoogleSignInButtonProps) {
       observer.disconnect();
       script?.remove();
     };
-  }, []);
+  }, [nonce]);
 
   if (!process.env.NEXT_PUBLIC_GOOGLE_OAUTH_WEB_CLIENT_ID) {
     return null;

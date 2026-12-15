@@ -1,14 +1,12 @@
 'use client';
 
 import { GUEST_STORAGE_ALLOWANCE_BYTES } from '@tc/contracts';
-import { encryptBytes, toBase64Url } from '@tc/crypto';
 import { Button, ThemeToggle, useToast } from '@tc/ui-web';
 import { useRouter } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
 import { guestApi } from '../../lib/api-client';
-import { encodeIvCiphertext } from '../../lib/capsule-crypto';
 import { formatBytes } from '../../lib/enclosure-media';
-import { getGuestToken, setGuestCapsule, setGuestToken } from '../../lib/guest-store';
+import { getGuestToken, setGuestToken } from '../../lib/guest-store';
 import { DRAFT_KEY } from '../../components/marketing/WriteAndSeal';
 import { AddressMovement } from '../../components/composer/v2/AddressMovement';
 import { ComposeMovement } from '../../components/composer/v2/ComposeMovement';
@@ -21,7 +19,8 @@ import { describeSealFailure, type SealProblem } from '../../components/composer
 import { describeScheduleProblem, selectedInstant } from '../../components/composer/v2/schedule-validity';
 import { useCorrectedNow } from '../../lib/use-corrected-now';
 import { envelopeText } from '../../lib/letter-envelope';
-import { clearGuestDraft, useGuestDraft } from '../../lib/use-guest-draft';
+import { clearGuestDraft, needsFreshGuestSession, useGuestDraft } from '../../lib/use-guest-draft';
+import { creationBlocker, useProtocol } from '../../lib/v2/protocol';
 import { browserZone } from '../../lib/zoned-time';
 
 function textToDoc(text: string): object {
@@ -48,6 +47,7 @@ export default function GuestComposerPage() {
   const { show } = useToast();
   const [guestToken, setGuestTokenState] = useState<string | null>(null);
   const draft = useGuestDraft(guestToken);
+  const protocol = useProtocol();
   const enclosures = useGuestEnclosures(draft, guestToken);
   const [movement, setMovement] = useState<Movement>('address');
   const [sealing, setSealing] = useState(false);
@@ -93,7 +93,7 @@ export default function GuestComposerPage() {
   useEffect(() => {
     const existing = getGuestToken();
     const timer = setTimeout(() => {
-      if (existing) {
+      if (existing && !needsFreshGuestSession()) {
         setGuestTokenState(existing);
         return;
       }
@@ -151,40 +151,19 @@ export default function GuestComposerPage() {
 
   async function seal() {
     if (!guestToken || !scheduleTarget || !withinRange || written.length === 0) return;
+    const blocker = creationBlocker(protocol.data);
+    if (blocker) return setSealProblem({ message: blocker, retryable: true });
     setSealing(true);
     setSealProblem(null);
     try {
-      // Reuses the capsule and key an earlier enclosure already created
-      // (M5) — or creates them fresh, right here, exactly as this always
-      // did for a text-only draft. Either way the letter is encrypted with
-      // the same key as anything already attached to it; there is only ever
-      // one.
-      const { capsuleId, recipientToken, capsuleKey } = await draft.ensureMediaCapsule();
-      const { iv, ciphertext } = await encryptBytes(
-        capsuleKey,
-        new TextEncoder().encode(JSON.stringify(draft.envelope)),
-      );
-      const contentDocEnc = encodeIvCiphertext(iv, ciphertext);
-
-      // `title` is sent here too, not just at creation — a capsule created
-      // early (because a photo was enclosed before the writer named it) may
-      // have been titled after the fact, and this is the one guaranteed
-      // patch before sealing.
-      await guestApi.patchCapsule(guestToken, capsuleId, {
-        title: draft.capsule?.title || undefined,
-        contentDocEnc,
-        unlockAt: scheduleTarget.toISOString(),
-      });
-      await guestApi.sealCapsule(guestToken, capsuleId);
-
-      const capsuleKeyB64 = toBase64Url(capsuleKey);
-      setGuestCapsule({ capsuleId, recipientToken, capsuleKeyB64 });
+      // Reuses the capsule and key an earlier enclosure already created, or creates them here. The letter,
+      // its attachment list and the files all share that one key, which stays on this device.
+      const { url, capsuleId } = await draft.sealGuest(scheduleTarget.toISOString());
 
       // The draft has become a sealed capsule; leaving it in session storage
       // would re-open the composer with a letter that has already gone.
       clearGuestDraft();
 
-      const url = `${window.location.origin}/c/${recipientToken}#k=${capsuleKeyB64}`;
       setHandoff({ url, capsuleId });
     } catch (error) {
       // Stated on the surface rather than thrown as a toast: the most common

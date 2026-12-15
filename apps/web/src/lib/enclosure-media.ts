@@ -1,19 +1,13 @@
-import { decryptBytes } from '@tc/crypto';
+import { openAttachment, type OpenedLetter } from '@tc/crypto/v2';
 
 /**
- * Fetches an enclosure's ciphertext and opens it with the capsule key.
- *
- * The same twelve bytes of IV, the same slice, the same call — written twice
- * before this, once in the owner's capsule page and once in the recipient's
- * reveal, which meant the two halves of the product could disagree about how
- * to read the same object. Zero-access holds either way: the bytes arrive
- * encrypted and are opened here, on the device, never on a server.
+ * Fetches an enclosure's ciphertext and opens it against the letter it belongs to: if that letter is sealed, a
+ * file it does not name, or whose bytes differ, is not opened. The bytes are opened on this device.
  */
-export async function decryptEnclosure(url: string, capsuleKey: Uint8Array): Promise<Uint8Array> {
+export async function openEnclosure(url: string, opened: OpenedLetter, mediaId: string): Promise<Uint8Array> {
   const res = await fetch(url);
   if (!res.ok) throw new Error(`Could not fetch enclosure: ${res.status} ${res.statusText}`);
-  const bytes = new Uint8Array(await res.arrayBuffer());
-  return decryptBytes(capsuleKey, bytes.slice(0, 12), bytes.slice(12));
+  return openAttachment(opened, mediaId, new Uint8Array(await res.arrayBuffer()));
 }
 
 /** A size, stated the way every other figure in the product is. */

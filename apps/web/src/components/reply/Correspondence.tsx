@@ -3,7 +3,7 @@
 import type { Reply } from '@tc/contracts';
 import { Button, Hallmark } from '@tc/ui-web';
 import { useEffect, useState } from 'react';
-import { openReply } from '../../lib/reply-crypto';
+import { decryptReply, type ReplyThread } from '../../lib/reply-crypto';
 
 /**
  * Openings, not canned sentiments.
@@ -19,7 +19,8 @@ const OPENINGS = ['Thank you', 'I miss you', 'I remember', 'This landed', 'I lov
 
 export interface CorrespondenceProps {
   replies: Reply[];
-  capsuleKey: Uint8Array | null;
+  /** Which conversation, and the key for it. Null while the capsule is closed. */
+  thread: ReplyThread | null;
   /** What to call the other party in the margin. */
   theirName: string;
   /** Which side the viewer is on — decides whose replies read as "You". */
@@ -46,7 +47,7 @@ export interface CorrespondenceProps {
  */
 export function Correspondence({
   replies,
-  capsuleKey,
+  thread,
   theirName,
   viewerIs,
   onSend,
@@ -70,7 +71,7 @@ export function Correspondence({
             <ReplyEntry
               key={reply.id}
               reply={reply}
-              capsuleKey={capsuleKey}
+              thread={thread}
               who={reply.author === viewerIs ? 'You' : theirName}
             />
           ))}
@@ -152,14 +153,14 @@ export function Correspondence({
  * *stated* rather than dropped: an empty space where someone's words were is
  * the worst possible way to report a key problem.
  */
-function ReplyEntry({ reply, capsuleKey, who }: { reply: Reply; capsuleKey: Uint8Array | null; who: string }) {
+function ReplyEntry({ reply, thread, who }: { reply: Reply; thread: ReplyThread | null; who: string }) {
   const [text, setText] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
-    if (!capsuleKey) return;
+    if (!thread) return;
     let live = true;
-    openReply(capsuleKey, reply.bodyEnc)
+    decryptReply(thread, reply)
       .then((t) => {
         if (live) setText(t);
       })
@@ -169,7 +170,7 @@ function ReplyEntry({ reply, capsuleKey, who }: { reply: Reply; capsuleKey: Uint
     return () => {
       live = false;
     };
-  }, [capsuleKey, reply.bodyEnc]);
+  }, [thread, reply]);
 
   return (
     <li className="flex flex-col gap-2 border-b border-[var(--color-rule)] py-4 first:border-t">

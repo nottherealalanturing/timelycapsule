@@ -1,6 +1,6 @@
 /**
  * Zero-access guard for everything that leaves the browser (or the web Worker)
- * for a third party. Recipient links are `/c/<token>#k=<capsule key>`: both
+ * for a third party. Recipient links are `/o/<token>#k2=<capsule key>` (older ones `/c/<token>#k=`): both
  * halves are secrets, and Sentry and PostHog each attach full page URLs on
  * their own, in places this app never writes to.
  *
@@ -21,7 +21,7 @@ const STATIC_SEGMENTS = new Set(
     'pricing privacy profile purge push-tokens r received recipients recovery-key refresh release remind replies ' +
     'report resend resend-invite reset restore reverse-geocode save schedule seal search sessions set-initial ' +
     'settings signup specimen storage system tags terms tickets time trash try tz-infer unarchive v1 verify ' +
-    'verify-email view webhooks withdraw'
+    'verify-email view webhooks withdraw cancel claim commit email-code keys nonce o pending protocol stage'
   ).split(' '),
 );
 
@@ -51,7 +51,7 @@ const ABSOLUTE_URL = /\b(?:blob:)?https?:\/\/[^\s"'<>\\`]+/gi;
 // A path starting at a word boundary: "/c/abc#k=…", "GET /v1/r/abc?x=1".
 const RELATIVE_PATH = /(^|[\s"'=(:,])(\/(?!\/)[A-Za-z0-9_\-.~%/[\]]*(?:[?#][^\s"'<>\\`)]*)?)/g;
 const SECRET_PARAM =
-  /(^|[#?&;\s"',{])(k|key|token|guestToken|idToken|accessToken|refreshToken|identityGate|placeGate|gateToken|recoveryCode|password|credential|code|signature|X-Amz-[A-Za-z0-9-]+)(=|%3D)[^&\s"'<>#]+/gi;
+  /(^|[#?&;\s"',{])(k|k2|p2|key|token|guestToken|idToken|accessToken|refreshToken|identityGate|placeGate|gateToken|recoveryCode|password|credential|code|signature|X-Amz-[A-Za-z0-9-]+)(=|%3D)[^&\s"'<>#]+/gi;
 const BEARER = /\bBearer\s+[A-Za-z0-9._~+/=-]+/gi;
 const JWT = /\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g;
 const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;

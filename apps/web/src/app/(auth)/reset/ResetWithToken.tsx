@@ -2,7 +2,7 @@
 
 import { Button, Checkbox, Input } from '@tc/ui-web';
 import { useRouter } from 'next/navigation';
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { ApiClientError, authApi } from '../../../lib/api-client';
 import { PasswordResetError, passwordProblem, resetWithoutRecoveryCode, resetWithRecoveryCode } from '../../../lib/password-reset';
 
@@ -26,6 +26,19 @@ export function ResetWithToken({ token }: { token: string }) {
   const [acknowledged, setAcknowledged] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Null until known. Only an older account keeps a key under its password; for any other, a reset touches no key.
+  const [keyOnPassword, setKeyOnPassword] = useState<boolean | null>(null);
+  useEffect(() => {
+    let live = true;
+    authApi
+      .getResetRecoveryKey(token)
+      .then((res) => live && setKeyOnPassword(res.recoveryKeyWrap !== null))
+      // The form below still works, and explains itself, if this could not be asked.
+      .catch(() => live && setKeyOnPassword(true));
+    return () => {
+      live = false;
+    };
+  }, [token]);
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
@@ -37,7 +50,9 @@ export function ResetWithToken({ token }: { token: string }) {
     }
     setLoading(true);
     try {
-      if (withoutCode) {
+      if (keyOnPassword === false) {
+        await authApi.resetPassword({ token, newPassword });
+      } else if (withoutCode) {
         await resetWithoutRecoveryCode(authApi, { token, newPassword, acknowledgedLoss: acknowledged });
       } else {
         await resetWithRecoveryCode(authApi, { token, recoveryCode, newPassword });
@@ -54,6 +69,26 @@ export function ResetWithToken({ token }: { token: string }) {
     setWithoutCode(next);
     setAcknowledged(false);
     setError(null);
+  }
+
+  if (keyOnPassword === false) {
+    return (
+      <form onSubmit={handleSubmit} className="flex flex-col gap-4" noValidate>
+        <h1 className="text-[length:var(--text-title)] leading-[var(--lh-heading)] text-foreground">Set a new password</h1>
+        <p className="text-[length:var(--text-body-s)] text-secondary">
+          This changes how you sign in. It does not touch your encryption keys or your capsules.
+        </p>
+        <Input label="New password" type="password" autoComplete="new-password" required value={newPassword} onChange={(e) => setNewPassword(e.target.value)} />
+        {error ? (
+          <p role="alert" className="text-[length:var(--text-body-s)] text-[var(--color-danger)]">
+            {error}
+          </p>
+        ) : null}
+        <Button type="submit" fullWidth loading={loading} disabled={!newPassword}>
+          Reset password
+        </Button>
+      </form>
+    );
   }
 
   return (

@@ -1,6 +1,14 @@
 'use client';
 
-import { decodeCapsuleKeyFromLink, decryptBytes, fromBase64Url } from '@tc/crypto';
+import {
+  openOlderPassphraseSeal,
+  openRecipientLetter,
+  readRecipientLink,
+  recipientCapsuleKey,
+  replyThreadFromLink,
+  type OpenedLetter,
+  type ParsedLink,
+} from '@tc/crypto/v2';
 import { Button, DualClock, Hallmark, MeridianApproach, formatDuration } from '@tc/ui-web';
 import { useEffect, useState } from 'react';
 import type { RevealResponse } from '@tc/contracts';
@@ -16,7 +24,7 @@ import { IdentityGate } from '../../../../components/reveal/IdentityGate';
 import { RevealCeremony } from '../../../../components/reveal/RevealCeremony';
 import { useRouteParam } from '../../../../lib/use-route-param';
 
-type PageState = 'loading' | 'locked' | 'unlocked' | 'withdrawn' | 'expired' | '404' | 'rate-limited' | 'identity-needed';
+type PageState = 'loading' | 'locked' | 'unlocked' | 'withdrawn' | 'expired' | '404' | 'unreachable' | 'rate-limited' | 'identity-needed';
 
 /**
  * Terminal states on the recipient path.
@@ -235,21 +243,31 @@ function LockedWait({
   );
 }
 
-async function decryptContentDoc(contentDocEnc: string, key: Uint8Array): Promise<unknown> {
-  const bytes = fromBase64Url(contentDocEnc);
-  const iv = bytes.slice(0, 12);
-  const ciphertext = bytes.slice(12);
-  const plaintext = await decryptBytes(key, iv, ciphertext);
-  return JSON.parse(new TextDecoder().decode(plaintext)) as unknown;
-}
-
-function keyFromUrlFragment(): Uint8Array | null {
-  if (typeof window === 'undefined' || !/(?:^|[#&])k=/.test(window.location.hash)) return null;
+/**
+ * What the address says about the key. It is read once, in the browser, and never sent anywhere. A link made by an
+ * older version of the app is under `/c/`; a new one under `/o/`.
+ */
+function linkFromAddress(): ParsedLink | null {
+  if (typeof window === 'undefined' || !window.location.hash) return null;
   try {
-    return decodeCapsuleKeyFromLink(window.location.hash);
+    const parsed = readRecipientLink(window.location.hash);
+    // A new address never accepts an older key, and the other way round.
+    const isNewPath = window.location.pathname.startsWith('/o/');
+    return parsed && (parsed.format !== 'legacy') === isNewPath ? parsed : null;
   } catch {
     return null;
   }
+}
+
+interface Opened {
+  opened: OpenedLetter;
+  thread: ReturnType<typeof replyThreadFromLink>;
+}
+
+async function openWith(link: ParsedLink, key: Uint8Array, data: Extract<RevealResponse, { status: 'unlocked' }>): Promise<Opened> {
+  const served = data.media.map((m) => ({ id: m.id, released: m.released }));
+  const opened = await openRecipientLetter(link, key, data.contentDocEnc!, served);
+  return { opened, thread: replyThreadFromLink(link, key) };
 }
 
 function icsDataUrl(unlockAt: string, senderName: string): string {
@@ -268,21 +286,17 @@ function icsDataUrl(unlockAt: string, senderName: string): string {
   return `data:text/calendar;charset=utf-8,${encodeURIComponent(ics)}`;
 }
 
-export default function RevealPage() {
-  const token = useRouteParam('/c/:token');
+export default function RevealPage({ base = '/c' }: { base?: '/c' | '/o' }) {
+  const token = useRouteParam(`${base}/:token`);
 
   const [state, setState] = useState<PageState>('loading');
   const [data, setData] = useState<RevealResponse | null>(null);
   const [placeGate, setPlaceGate] = useState<string | null>(null);
   const [identityGate, setIdentityGate] = useState<string | null>(null);
-  const [capsuleKey, setCapsuleKey] = useState<Uint8Array | null>(null);
-  const [decryptedDoc, setDecryptedDoc] = useState<unknown>(undefined);
-  // Decryption can genuinely fail — a truncated or edited link carries a wrong
-  // key, and ciphertext can be corrupt. Without this the rejection was silent
-  // and `decryptedDoc` stayed `undefined`, parking the recipient on
-  // "Decrypting this capsule." forever: a loading state that never resolves,
-  // which `07 §VI.3` forbids outright.
+  const [content, setContent] = useState<Opened | null>(null);
+  // Decryption can fail: a truncated or edited link, or altered ciphertext. It is stated, never left loading.
   const [decryptFailed, setDecryptFailed] = useState(false);
+  const [link] = useState(() => linkFromAddress());
 
   // A proof kept by an earlier load of this tab (sessionStorage) is restored before the first
   // request, so a refresh does not send the recipient back through the emailed code. Expired,
@@ -321,7 +335,10 @@ export default function RevealPage() {
       setState('identity-needed');
       return;
     }
-    setState(outcome.kind === 'rate-limited' ? 'rate-limited' : '404');
+    // A re-check the server cannot answer must not replace a waiting capsule's screen.
+    setState((current) =>
+      outcome.kind === 'unreachable' && current === 'locked' ? current : outcome.kind === 'not-found' ? '404' : outcome.kind,
+    );
   }
 
   useEffect(() => {
@@ -349,31 +366,27 @@ export default function RevealPage() {
     return () => clearTimeout(timer);
   }, [state, data, token]);
 
-  // Once unlocked content is available, derive the capsule key (URL fragment) and decrypt the letter.
+  // The completed-reading signal for `expiry_strict` capsules goes out only once the letter has opened.
+  function onOpened(next: Opened) {
+    setContent(next);
+    void revealApi.confirmRead(token);
+  }
+
+  // A link that carries its own key opens as soon as the content is there. A protected one waits for the passphrase.
   useEffect(() => {
-    if (state !== 'unlocked' || data?.status !== 'unlocked' || !data.contentDocEnc) return;
+    if (state !== 'unlocked' || data?.status !== 'unlocked' || !data.contentDocEnc || content) return;
     if (data.requireIdentityVerification && !data.identityVerified) return;
-    // The completed-reading signal for `expiry_strict` capsules — fired the
-    // instant decryption actually succeeds, not on page load and not on the
-    // transit ceremony finishing (`07 §V.7`: the document is never gated by
-    // the animation). A no-op server-side for every other capsule.
-    function onDecrypted(doc: unknown) {
-      setDecryptedDoc(doc);
-      void revealApi.confirmRead(token);
-    }
-    if (capsuleKey) {
-      void decryptContentDoc(data.contentDocEnc, capsuleKey).then(onDecrypted).catch(() => setDecryptFailed(true));
-      return;
-    }
-    if (data.passphraseSeal) return; // waiting on PassphraseGate to unwrap
-    const fragmentKey = keyFromUrlFragment();
-    if (!fragmentKey) return;
-    const timer = setTimeout(() => {
-      setCapsuleKey(fragmentKey);
-      void decryptContentDoc(data.contentDocEnc!, fragmentKey).then(onDecrypted).catch(() => setDecryptFailed(true));
-    }, 0);
-    return () => clearTimeout(timer);
-  }, [state, data, capsuleKey, token]);
+    if (!link || link.format === 'v2-passphrase' || (link.format === 'legacy' && data.passphraseSeal)) return;
+    let live = true;
+    recipientCapsuleKey(link, null)
+      .then((key) => openWith(link, key, data))
+      .then((next) => live && onOpened(next))
+      .catch(() => live && setDecryptFailed(true));
+    return () => {
+      live = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `onOpened` only records the result
+  }, [state, data, content, link, token]);
 
   if (state === 'loading') {
     return (
@@ -418,6 +431,17 @@ export default function RevealPage() {
     );
   }
 
+  if (state === 'unreachable') {
+    return (
+      <SystemPage
+        state="Offline"
+        headline="We couldn’t reach TimelyCapsule."
+        body="Check your connection and try again. Nothing has happened to the capsule."
+        cta={{ label: 'Try again', href: `${base}/${token}${typeof window === 'undefined' ? '' : window.location.hash}` }}
+      />
+    );
+  }
+
   if (state === 'withdrawn') {
     return (
       <SystemPage
@@ -454,7 +478,7 @@ export default function RevealPage() {
         state="Paused"
         headline="Too many attempts."
         body="This link is being opened too often. Give it a minute, then try again — nothing has happened to the capsule."
-        cta={{ label: 'Try again', href: `/c/${token}${typeof window === 'undefined' ? '' : window.location.hash}` }}
+        cta={{ label: 'Try again', href: `${base}/${token}${typeof window === 'undefined' ? '' : window.location.hash}` }}
       />
     );
   }
@@ -479,26 +503,37 @@ export default function RevealPage() {
       );
     }
 
-    if (!capsuleKey && data.passphraseSeal) {
+    // An older capsule kept its passphrase-protected key on the server; a new link carries it itself.
+    if (!content && data.passphraseSeal && link?.format !== 'v2') {
+      const seal = data.passphraseSeal;
+      if (!link || link.format === 'legacy') {
+        return (
+          <main className="flex min-h-screen flex-col items-center justify-center gap-6 px-6 text-center">
+            <PassphraseGate
+              hint={seal.hint}
+              open={async (passphrase) => {
+                const key = await openOlderPassphraseSeal(passphrase, seal.wrappedKeyB64);
+                onOpened(await openWith({ format: 'legacy', capsuleKey: key }, key, data));
+              }}
+            />
+          </main>
+        );
+      }
+    }
+
+    if (!content && link?.format === 'v2-passphrase') {
       return (
         <main className="flex min-h-screen flex-col items-center justify-center gap-6 px-6 text-center">
           <PassphraseGate
-            hint={data.passphraseSeal.hint}
-            wrappedKeyB64={data.passphraseSeal.wrappedKeyB64}
-            onUnwrapped={(key) => setCapsuleKey(key)}
+            hint={link.hint}
+            open={async (passphrase) => onOpened(await openWith(link, await recipientCapsuleKey(link, passphrase), data))}
           />
         </main>
       );
     }
 
-    /*
-     * The likeliest failure on the whole recipient path: a link forwarded,
-     * copied out of a preview pane, or pasted by a mail client that dropped
-     * the `#k=` fragment. It was the only terminal state rendered as a bare
-     * sentence rather than through `SystemPage` — no headline, no way onward —
-     * despite being the one a real person is most likely to hit.
-     */
-    if (!capsuleKey && !data.passphraseSeal) {
+    // The likeliest failure here: a link forwarded or copied without the part after the #.
+    if (!link) {
       return (
         <SystemPage
           state="Key missing"
@@ -514,12 +549,12 @@ export default function RevealPage() {
         <SystemPage
           state="Key mismatch"
           headline="This link did not open the capsule."
-          body="The key it carries does not match. It may have been shortened or edited in transit. Ask the sender for the original link."
+          body="The key it carries does not match, or what was stored has changed since it was sealed. Ask the sender for the original link."
         />
       );
     }
 
-    if (decryptedDoc === undefined) {
+    if (!content) {
       return (
         <main className="mx-auto flex min-h-screen max-w-xl flex-col justify-center gap-6 px-6 py-16">
           <header className="flex items-start justify-between gap-4 border-b border-[var(--color-rule)] pb-4">
@@ -536,9 +571,9 @@ export default function RevealPage() {
         token={token}
         publicId={data.publicId}
         senderName={data.senderName}
-        contentDoc={decryptedDoc}
+        opened={content.opened}
+        thread={content.thread}
         media={data.media}
-        capsuleKey={capsuleKey!}
         location={data.location}
         replyPrompt={data.replyPrompt}
         allowDownload={data.allowDownload}

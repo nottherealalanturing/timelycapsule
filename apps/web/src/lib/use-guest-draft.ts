@@ -1,11 +1,21 @@
 'use client';
 
 import type { Capsule, PatchCapsuleRequest } from '@tc/contracts';
-import { encryptBytes, fromBase64Url, generateCapsuleKey, toBase64Url } from '@tc/crypto';
+import {
+  buildSealedLetter,
+  buildShareLink,
+  encryptAttachment as sealAttachment,
+  newGuestCapsuleKey,
+  RAW_KEY_OVERHEAD,
+  restoreGuestCapsuleKey,
+  type DraftPin,
+} from '@tc/crypto/v2';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { guestApi } from './api-client';
+import { ApiClientError, guestApi } from './api-client';
+import { setGuestCapsule } from './guest-store';
 import { emptyEnvelope } from './letter-envelope';
 import type { AutosaveStatus, CapsuleDraft } from './use-capsule-draft';
+import { sealableLetter, type FileInfo, type LetterFiles } from './v2/letter';
 
 const GUEST_DRAFT_KEY = 'tc-guest-draft';
 
@@ -59,13 +69,17 @@ const BLANK: Partial<Capsule> = {
 interface StoredMediaCapsule {
   capsuleId: string;
   recipientToken: string;
-  /** base64url — the raw AES key, same format `guest-store.ts`'s post-seal cache already uses. */
-  capsuleKeyB64: string;
+  recipientId: string;
+  /** The capsule key as `newGuestCapsuleKey` records it. */
+  keyRecord: string;
+  /** The version the server holds, after an attempt to seal. */
+  pin?: DraftPin | null;
 }
 
 interface StoredGuestDraft {
   capsule: Partial<Capsule>;
   contentDoc: unknown;
+  files?: LetterFiles;
   mediaCapsule?: StoredMediaCapsule | null;
 }
 
@@ -100,18 +114,21 @@ export interface GuestDraft extends CapsuleDraft {
   /**
    * Creates the real server-side capsule and its capsule key on first call,
    * and returns the cached pair on every call after — including across a
-   * reload, since both are persisted the moment they're created. The one
-   * thing that makes Guest media possible at all: a media ticket needs a
-   * real `capsuleId` to attach to, and encrypting a file needs a real key,
-   * neither of which existed before a letter was sealed until this.
-   *
-   * `seal()` calls this too rather than duplicating capsule creation — if
-   * nothing was ever enclosed it creates fresh, at the same moment it always
-   * did; if something was, it reuses that exact capsule and key, so the
-   * letter is encrypted with the same key that already encrypted whatever's
-   * attached to it.
+   * reload. A media ticket needs a real `capsuleId` to attach to, and
+   * encrypting a file needs a real key.
    */
   ensureMediaCapsule: () => Promise<{ capsuleId: string; recipientToken: string; capsuleKey: Uint8Array }>;
+  /** Writes the letter with the list of what is enclosed, seals it, and returns the recipient link. */
+  sealGuest: (unlockAt?: string) => Promise<{ capsuleId: string; url: string }>;
+}
+
+/**
+ * True when an older version of the app had already made a capsule for this draft (a file was enclosed, nothing
+ * sealed). That capsule cannot be finished, and it holds the session's one place, so a new session is needed.
+ */
+export function needsFreshGuestSession(): boolean {
+  const mediaCapsule = read()?.mediaCapsule;
+  return Boolean(mediaCapsule && !mediaCapsule.keyRecord);
 }
 
 export function useGuestDraft(guestToken: string | null): GuestDraft {
@@ -122,6 +139,7 @@ export function useGuestDraft(guestToken: string | null): GuestDraft {
   const [state, setState] = useState<StoredGuestDraft>(() => ({
     capsule: BLANK,
     contentDoc: emptyEnvelope(),
+    files: {},
     mediaCapsule: null,
   }));
   const [loading, setLoading] = useState(true);
@@ -152,7 +170,11 @@ export function useGuestDraft(guestToken: string | null): GuestDraft {
   useEffect(() => {
     const timer = setTimeout(() => {
       const stored = read();
-      if (stored) setState({ capsule: { ...BLANK, ...stored.capsule }, contentDoc: stored.contentDoc, mediaCapsule: stored.mediaCapsule ?? null });
+      // A capsule saved by an older version of the app has no new-format key; it is left behind, not reused.
+      if (stored) {
+        const mediaCapsule = stored.mediaCapsule?.keyRecord ? stored.mediaCapsule : null;
+        setState({ capsule: { ...BLANK, ...stored.capsule }, contentDoc: stored.contentDoc, files: stored.files ?? {}, mediaCapsule });
+      }
       restored.current = true;
       setLoading(false);
     }, 0);
@@ -180,27 +202,27 @@ export function useGuestDraft(guestToken: string | null): GuestDraft {
   const ensureMediaCapsule = useCallback(async () => {
     const cached = stateRef.current.mediaCapsule;
     if (cached) {
-      return { capsuleId: cached.capsuleId, recipientToken: cached.recipientToken, capsuleKey: fromBase64Url(cached.capsuleKeyB64) };
+      return { capsuleId: cached.capsuleId, recipientToken: cached.recipientToken, capsuleKey: restoreGuestCapsuleKey(cached.keyRecord, cached.capsuleId) };
     }
     if (creatingRef.current) return creatingRef.current;
 
     const token = guestTokenRef.current;
     if (!token) {
-      // Session creation (`/try`'s own mount effect) hasn't resolved yet — a
-      // narrow race, since Compose is only reachable after Address, well
-      // after that request normally lands. Thrown loudly rather than
-      // silently retried, matching `encryptForCapsule`'s existing style.
       throw new Error('Guest session is not ready yet — try again in a moment');
     }
 
     const promise = (async () => {
       const created = await guestApi.createCapsule(token, {});
-      const capsuleKey = generateCapsuleKey();
+      const { capsuleKey, record } = newGuestCapsuleKey(created.id);
       const mediaCapsule: StoredMediaCapsule = {
         capsuleId: created.id,
         recipientToken: created.recipientToken!,
-        capsuleKeyB64: toBase64Url(capsuleKey),
+        recipientId: created.recipientId!,
+        keyRecord: record,
       };
+      // Written at once, not on the next render: the capsule cannot be made a second time.
+      stateRef.current = { ...stateRef.current, mediaCapsule };
+      write(stateRef.current);
       setState((prev) => ({ ...prev, mediaCapsule }));
       return { capsuleId: mediaCapsule.capsuleId, recipientToken: mediaCapsule.recipientToken, capsuleKey };
     })();
@@ -213,11 +235,65 @@ export function useGuestDraft(guestToken: string | null): GuestDraft {
     }
   }, []);
 
+  const setFile = useCallback((mediaId: string, info: FileInfo | null) => {
+    setState((prev) => {
+      const files = { ...prev.files };
+      if (info) files[mediaId] = info;
+      else delete files[mediaId];
+      return { ...prev, files };
+    });
+  }, []);
+
+  const sealGuest = useCallback(async (unlockAt?: string) => {
+    const token = guestTokenRef.current;
+    if (!token) throw new Error('Guest session is not ready yet');
+    const { capsuleId, recipientToken, capsuleKey } = await ensureMediaCapsule();
+    const stored = stateRef.current.mediaCapsule!;
+    const { capsule, contentDoc, files = {} } = stateRef.current;
+    const media = (await guestApi.media.list(token, capsuleId)).data;
+    if (media.some((m) => m.status !== 'ready')) {
+      throw new ApiClientError('upload_incomplete', 'Media is still uploading or processing', 409);
+    }
+    const written = await buildSealedLetter(
+      capsuleKey,
+      capsuleId,
+      sealableLetter(contentDoc, files),
+      [...media].sort((a, b) => a.position - b.position).map((m) => m.id),
+      async (mediaId) => {
+        const res = await fetch((await guestApi.media.view(token, mediaId)).url);
+        if (!res.ok) throw new Error('An attachment could not be read back');
+        return new Uint8Array(await res.arrayBuffer());
+      },
+      stored.pin ?? null,
+    );
+    // The server accepts the write only against the version it holds; guest capsules have one writer.
+    await guestApi.patchCapsule(token, capsuleId, {
+      title: capsule.title ?? null,
+      cover: capsule.cover ?? null,
+      contentDocEnc: written.contentDocEnc,
+      unlockAt: unlockAt ?? capsule.unlockAt ?? null,
+      baseContentSha256: stored.pin?.hash ?? null,
+    });
+    const mediaCapsule = { ...stored, pin: written.pin };
+    stateRef.current = { ...stateRef.current, mediaCapsule };
+    write(stateRef.current);
+    setState((prev) => ({ ...prev, mediaCapsule }));
+    await guestApi.sealCapsule(token, capsuleId, written.pin.hash);
+
+    setGuestCapsule({ capsuleId, recipientToken, recipientId: stored.recipientId, keyRecord: stored.keyRecord });
+    const url = await buildShareLink({ origin: window.location.origin, token: recipientToken, capsuleKey, capsuleId, recipientId: stored.recipientId, passphrase: null });
+    return { capsuleId, url };
+  }, [ensureMediaCapsule]);
+
   return {
     capsule: state.capsule as Capsule,
     contentDoc: state.contentDoc,
     envelope: state.contentDoc,
     mediaCapsuleId: state.mediaCapsule?.capsuleId ?? null,
+    files: state.files ?? {},
+    setFile,
+    stale: false,
+    acceptServerVersion: () => {},
     loading,
     ready: !loading,
     autosaveStatus,
@@ -228,24 +304,18 @@ export function useGuestDraft(guestToken: string | null): GuestDraft {
     setContentDoc,
     flush: async () => {},
     ensureMediaCapsule,
-    // Used by enclosure encryption once a capsule (and key) exist — created
-    // lazily via `ensureMediaCapsule` rather than up front, since most
-    // guest drafts never enclose anything and shouldn't pay for a capsule
-    // row they'll never use.
-    encryptForCapsule: async (bytes: Uint8Array) => {
-      const { capsuleKey } = await ensureMediaCapsule();
-      const { iv, ciphertext } = await encryptBytes(capsuleKey, bytes);
-      const combined = new Uint8Array(iv.length + ciphertext.length);
-      combined.set(iv, 0);
-      combined.set(ciphertext, iv.length);
-      return combined;
+    encryptedSize: (plainBytes: number) => plainBytes + RAW_KEY_OVERHEAD,
+    encryptAttachment: async (mediaId: string, bytes: Uint8Array) => {
+      const { capsuleId, capsuleKey } = await ensureMediaCapsule();
+      return (await sealAttachment(capsuleKey, capsuleId, bytes, mediaId)).blob;
     },
-    wrapForPassphrase: async () => {
-      throw new Error('Guest capsules cannot carry a passphrase seal');
-    },
+    linkPassphrase: null,
+    setLinkPassphrase: () => {},
+    seal: async () => void (await sealGuest()),
+    sealGuest,
     registerRecipientToken: () => {},
     sendAnnounceToAll: async () => ({ total: 0, succeeded: 0, failedRecipientIds: [] }),
-    buildShareLinks: () => [],
+    buildShareLinks: async () => [],
     forgetShareTokens: () => {},
   };
 }

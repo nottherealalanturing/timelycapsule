@@ -2,12 +2,13 @@
 
 import { Button, DualClock, Hallmark, MeridianApproach, useToast } from '@tc/ui-web';
 import type { GuestCapsuleResponse, MediaItem, ReplyThread } from '@tc/contracts';
-import { fromBase64Url } from '@tc/crypto';
 import { useQuery } from '@tanstack/react-query';
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { guestApi } from '../../../../lib/api-client';
-import { decryptEnclosure } from '../../../../lib/enclosure-media';
+import { openEnclosure } from '../../../../lib/enclosure-media';
+import { openGuestCapsule, type GuestView } from '../../../../lib/v2/guest-view';
+import { readFiles, withFileInfo } from '../../../../lib/v2/letter';
 import { useCorrectedNow } from '../../../../lib/use-corrected-now';
 import { formatAbsoluteDate, horizonPhrase } from '../../../../lib/waiting';
 import { getGuestCapsule, getGuestToken } from '../../../../lib/guest-store';
@@ -65,15 +66,11 @@ export default function GuestCapsuleStatusPage() {
 
   const guestToken = getGuestToken();
   const cache = getGuestCapsule();
-  // The guest's copy of the capsule key, cached on this device when they
-  // sealed — the same key the recipient got in the link, and the only reason
-  // a guest can read a reply at all.
-  // `fromBase64Url`, not `decodeCapsuleKeyFromLink`: the cache holds the bare
-  // key, while that helper parses a whole `#k=…` fragment and throws on
-  // anything else — which took the entire page down rather than the one
-  // section that needed the key.
-  const capsuleKey = cache && cache.capsuleId === params.id ? fromBase64Url(cache.capsuleKeyB64) : null;
-  const shareUrl = cache && cache.capsuleId === params.id ? `${typeof window !== 'undefined' ? window.location.origin : ''}/c/${cache.recipientToken}#k=${cache.capsuleKeyB64}` : null;
+  // This device's copy of the key, kept when it sealed: the same one the recipient has in their link, and the
+  // only reason a guest can read what was enclosed or written back.
+  const mine = cache && cache.capsuleId === params.id ? cache : null;
+  const [view, setView] = useState<GuestView | null>(null);
+  const [copy, setCopy] = useState<string | null>(null);
 
   // M5 — whatever was enclosed, read the same way the owner's own capsule
   // page reads it: nothing decrypts until asked, via the same
@@ -83,6 +80,24 @@ export default function GuestCapsuleStatusPage() {
     queryFn: async () => (await guestApi.media.list(guestToken!, params.id)).data,
     enabled: Boolean(guestToken),
   });
+
+  const served = media.map((m) => ({ id: m.id, released: m.status === 'released' }));
+  const servedKey = served.map((m) => `${m.id}:${m.released}`).join();
+  useEffect(() => {
+    if (!mine || !capsule) return;
+    let live = true;
+    openGuestCapsule(mine, capsule.contentDocEnc ?? null, served, window.location.origin)
+      .then((opened) => {
+        if (!live) return;
+        setView(opened);
+        setCopy(opened.link);
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `mine` and `served` are rebuilt on every render
+  }, [capsule, servedKey]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -146,11 +161,11 @@ export default function GuestCapsuleStatusPage() {
       */}
       <GuestWait unlockAt={capsule.unlockAt} sealedAt={capsule.sealedAt} state={capsule.state} />
 
-      {shareUrl ? (
+      {copy ? (
         <Button
           variant="secondary"
           onClick={async () => {
-            await navigator.clipboard.writeText(shareUrl);
+            await navigator.clipboard.writeText(copy);
             show('Link copied');
           }}
         >
@@ -166,21 +181,24 @@ export default function GuestCapsuleStatusPage() {
         a released enclosure states its own absence, same as everywhere
         else this component appears.
       */}
-      {media.length > 0 && capsuleKey ? (
+      {view && view.opened.problems.length > 0 ? (
+        <p role="alert" className="text-sm text-[var(--color-danger)]">
+          {view.opened.problems.join(' ')}
+        </p>
+      ) : null}
+
+      {media.length > 0 && view ? (
         <div className="flex w-full flex-col gap-3 text-left">
           {media.map((item: MediaItem) => (
             <EnclosureViewer
               key={item.id}
-              enclosure={{ ...item, released: item.status === 'released', releasedAt: item.releasedAt }}
-              // Guest capsules are always created with `allowDownload: true`
-              // (`createGuestCapsule`) — there's no guest-facing toggle for
-              // it, so this mirrors the one value it can ever actually be
-              // rather than reading a field the guest contract doesn't have.
+              enclosure={{ ...withFileInfo(item, readFiles(view.opened.letter)), released: item.status === 'released', releasedAt: item.releasedAt }}
+              // Guest capsules are always created with `allowDownload: true`.
               allowDownload
               load={async () => {
                 if (!guestToken) throw new Error('Guest session is not ready yet');
                 const { url } = await guestApi.media.view(guestToken, item.id);
-                return decryptEnclosure(url, capsuleKey);
+                return openEnclosure(url, view.opened, item.id);
               }}
             />
           ))}
@@ -201,7 +219,7 @@ export default function GuestCapsuleStatusPage() {
             <Correspondence
               key={thread.recipientId}
               replies={thread.replies}
-              capsuleKey={capsuleKey}
+              thread={view?.threadFor(thread.recipientId) ?? null}
               theirName={thread.recipientLabel ?? 'Them'}
               viewerIs="sender"
               closedReason="Keep this with a free account to write back."
@@ -215,7 +233,7 @@ export default function GuestCapsuleStatusPage() {
             real difference an account adds is room and reach, not a
             capability Guest already has. */}
         <p className="mb-3 text-sm text-secondary">Keep it safe with a free account — get five capsules, 100 MB of storage, and email delivery.</p>
-        <Link href={`/signup?guestToken=${encodeURIComponent(guestToken ?? '')}`}>
+        <Link href="/signup">
           <Button size="lg">Sign up free</Button>
         </Link>
       </div>

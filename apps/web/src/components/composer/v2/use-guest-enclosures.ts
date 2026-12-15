@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import { ApiClientError, guestApi } from '../../../lib/api-client';
 import type { GuestDraft } from '../../../lib/use-guest-draft';
+import { neutralMime, NEUTRAL_NAME, withFileInfo } from '../../../lib/v2/letter';
 import type { PendingEnclosure } from './enclosure-lifecycle';
 import type { EnclosureController } from './use-enclosures';
 
@@ -37,7 +38,7 @@ export function useGuestEnclosures(draft: GuestDraft, guestToken: string | null)
     enabled: Boolean(capsuleId && guestToken),
   });
 
-  const items = allRows.filter((i) => i.status === 'ready');
+  const items = allRows.filter((i) => i.status === 'ready').map((i) => withFileInfo(i, draft.files));
   const orphanedRows = allRows.filter((i) => i.status !== 'ready');
 
   const [pending, setPending] = useState<PendingEnclosure[]>([]);
@@ -46,7 +47,7 @@ export function useGuestEnclosures(draft: GuestDraft, guestToken: string | null)
     .filter((row) => !pending.some((p) => p.mediaId === row.id))
     .map((row) => ({
       id: row.id,
-      name: row.originalName ?? 'A file',
+      name: draft.files[row.id]?.name ?? row.originalName ?? 'A file',
       stage: 'failed' as const,
       partsDone: 0,
       partsTotal: 1,
@@ -87,13 +88,16 @@ export function useGuestEnclosures(draft: GuestDraft, guestToken: string | null)
       if (!token) throw new Error('Guest session is not ready yet');
 
       const bytes = new Uint8Array(await file.arrayBuffer());
-      const encrypted = await draft.encryptForCapsule(bytes);
-
+      // The ticket comes first: the server's id for the file is bound into its encryption. It is told only the
+      // broad kind of file; the real name and type go inside the letter.
       const ticket = await guestApi.media.createTicket(token, realCapsuleId, {
-        name: file.name,
-        mime: file.type || 'application/octet-stream',
-        sizeBytes: encrypted.length,
+        name: NEUTRAL_NAME,
+        mime: neutralMime(file.type || 'application/octet-stream'),
+        sizeBytes: draft.encryptedSize(bytes.length),
       });
+      draft.setFile(ticket.mediaId, { name: file.name, mime: file.type || 'application/octet-stream' });
+      update(id, { mediaId: ticket.mediaId });
+      const encrypted = await draft.encryptAttachment(ticket.mediaId, bytes);
 
       update(id, { stage: 'sending', mediaId: ticket.mediaId, partsTotal: ticket.parts.length, partsDone: 0 });
 
@@ -101,7 +105,7 @@ export function useGuestEnclosures(draft: GuestDraft, guestToken: string | null)
       for (const part of ticket.parts) {
         const start = (part.partNumber - 1) * PART_SIZE_BYTES;
         const end = Math.min(start + PART_SIZE_BYTES, encrypted.length);
-        const res = await fetch(part.url, { method: 'PUT', body: encrypted.slice(start, end) });
+        const res = await fetch(part.url, { method: 'PUT', body: new Uint8Array(encrypted.slice(start, end)) });
         if (!res.ok) {
           throw new Error(`PUT failed for part ${part.partNumber}: ${res.status} ${res.statusText}`);
         }
@@ -141,6 +145,7 @@ export function useGuestEnclosures(draft: GuestDraft, guestToken: string | null)
     onEnclose: (file) => void enclose(file),
     onRemoveMedia: (item) => {
       if (!guestToken) return;
+      draft.setFile(item.id, null);
       void guestApi.media.delete(guestToken, item.id).then(() => refresh());
     },
     onRemovePending: (id) => {
@@ -163,9 +168,9 @@ export function useGuestEnclosures(draft: GuestDraft, guestToken: string | null)
       }
       void enclose(item.file, id);
     },
+    // A note is content, so it is kept inside the letter rather than on the server.
     onCaption: (item, caption) => {
-      if (!guestToken) return;
-      void guestApi.media.patch(guestToken, item.id, { caption }).then(() => refresh());
+      draft.setFile(item.id, { name: item.originalName ?? NEUTRAL_NAME, mime: item.mime ?? 'application/octet-stream', caption: caption || undefined });
     },
     onReorder: (item, direction) => {
       if (!guestToken) return;

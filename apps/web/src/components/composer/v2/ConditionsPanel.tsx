@@ -1,6 +1,7 @@
 'use client';
 
 import type { Seal } from '@tc/contracts';
+import { CUSTOM_LINK_PASSPHRASE_MIN_CODE_POINTS, generateLinkPassphrase, newPassphraseProblem } from '@tc/crypto/v2';
 import { Button, cn, Hallmark, Input, PasswordStrengthMeter } from '@tc/ui-web';
 import dynamic from 'next/dynamic';
 import { useState } from 'react';
@@ -66,7 +67,7 @@ export function ConditionsPanel({ draft, hasRecipients, recipientName, className
   const passphraseSeal = findSeal(seals, 'passphrase');
 
   const [passphrase, setPassphrase] = useState('');
-  const [hint, setHint] = useState(passphraseSeal?.type === 'passphrase' ? passphraseSeal.config.hint : '');
+  const [hint, setHint] = useState(draft.linkPassphrase?.hint ?? '');
   const [placeName, setPlaceName] = useState(placeSeal?.type === 'place' ? placeSeal.config.name : '');
   const [placeOpen, setPlaceOpen] = useState(Boolean(placeSeal));
   const [passphraseOpen, setPassphraseOpen] = useState(Boolean(passphraseSeal));
@@ -82,11 +83,12 @@ export function ConditionsPanel({ draft, hasRecipients, recipientName, className
   const isEphemeral = expiry === EPHEMERAL;
   const isKept = expiry === null;
 
-  async function applyPassphrase() {
-    if (!passphrase || !hint) return;
-    const wrappedKeyB64 = await draft.wrapForPassphrase(passphrase);
-    draft.patch({ seals: upsertSeal(seals, { type: 'passphrase', config: { hint, wrappedKeyB64 } }) });
+  // The passphrase protects the recipient's link. The server is told only that there is one.
+  function applyPassphrase(choice: { passphrase: string; kind: 1 | 2; hint: string }) {
+    draft.setLinkPassphrase(choice);
+    draft.patch({ seals: upsertSeal(seals, { type: 'passphrase', config: { hint: '', wrappedKeyB64: '' } }) });
   }
+  const passphraseTooWeak = passphrase ? newPassphraseProblem(passphrase, CUSTOM_LINK_PASSPHRASE_MIN_CODE_POINTS) : null;
 
   return (
     <div className={cn('flex flex-col gap-8', className)}>
@@ -161,28 +163,57 @@ export function ConditionsPanel({ draft, hasRecipients, recipientName, className
         {passphraseOpen ? (
           <div className="flex flex-col gap-2 border-l border-[var(--color-rule)] pl-4">
             <Input
-              label="Passphrase"
+              label={`Your own passphrase (at least ${CUSTOM_LINK_PASSPHRASE_MIN_CODE_POINTS} characters)`}
               type="password"
+              autoComplete="off"
               value={passphrase}
               onChange={(e) => setPassphrase(e.target.value)}
             />
             <PasswordStrengthMeter password={passphrase} />
+            {passphraseTooWeak ? <p className="text-[length:var(--text-caption)] text-secondary">{passphraseTooWeak}</p> : null}
             <Input
               label="A hint, shown to them"
               placeholder="The street we grew up on"
+              maxLength={60}
               value={hint}
               onChange={(e) => setHint(e.target.value)}
             />
-            <Button
-              type="button"
-              variant="secondary"
-              size="sm"
-              disabled={!passphrase || !hint}
-              onClick={() => void applyPassphrase()}
-              className="self-start"
-            >
-              {passphraseSeal ? 'Update passphrase' : 'Set passphrase'}
-            </Button>
+            <div className="flex flex-wrap gap-2">
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                disabled={!passphrase || !hint || Boolean(passphraseTooWeak)}
+                onClick={() => applyPassphrase({ passphrase, kind: 2, hint })}
+              >
+                Use this passphrase
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={!hint}
+                onClick={() => applyPassphrase({ passphrase: generateLinkPassphrase(), kind: 1, hint })}
+              >
+                Make one for me
+              </Button>
+            </div>
+            {draft.linkPassphrase ? (
+              <p role="status" className="text-[length:var(--text-caption)] text-foreground">
+                {draft.linkPassphrase.kind === 1 ? (
+                  <>
+                    Their passphrase: <span className="select-all font-[family-name:var(--font-mono)]">{draft.linkPassphrase.passphrase}</span>. Write
+                    it down and tell them separately.
+                  </>
+                ) : (
+                  'Passphrase set. Tell them separately.'
+                )}
+              </p>
+            ) : passphraseSeal ? (
+              <p role="status" className="text-[length:var(--text-caption)] text-[var(--color-danger)]">
+                Set the passphrase again before sealing. It is never saved.
+              </p>
+            ) : null}
           </div>
         ) : null}
 
