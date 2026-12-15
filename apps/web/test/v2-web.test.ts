@@ -26,7 +26,7 @@ describe('account keys', () => {
     );
     expect(elsewhere.records.size).toBe(0);
     expect((await unlockWithRecoveryKey(api, elsewhere, USER, made.recoveryText, PASSPHRASE)).masterKey).toEqual(first.masterKey);
-  });
+  }, 30_000); // Three Argon2id derivations: slow by design, slower again on a shared CI runner.
 
   it('registers nothing when the device passphrase is refused', async () => {
     const api = memoryKeys(USER);
