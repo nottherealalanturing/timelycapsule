@@ -79,6 +79,7 @@ for (const file of files) {
 const segmentFiles = (dir) => files.filter((f) => f.startsWith(dir + '/__next.')).map((f) => f.slice(dir.length + 1));
 const dynamic = [
   { url: (v) => `/c/${v}`, shell: 'c/_' },
+  { url: (v) => `/o/${v}`, shell: 'o/_' },
   { url: (v) => `/capsule/${v}`, shell: 'capsule/_' },
   { url: (v) => `/capsule/${v}/edit`, shell: 'capsule/_/edit' },
   { url: (v) => `/collections/${v}`, shell: 'collections/_' },
@@ -105,7 +106,7 @@ await expectFile('/capsule/new', 'capsule/new.html');
 await expectFile('/capsule/new?recipientEmail=a%40example.test', 'capsule/new.html');
 await expectFile('/capsule/new.txt', 'capsule/new.txt');
 await expectFile('/collections', 'collections.html');
-for (const path of ['/no-such-page', '/c', '/c/a/b', '/capsule', '/capsule/a/b', '/try/capsule', '/specimen', '/specimen.txt', '/_headers', '/_redirects', '/.env']) {
+for (const path of ['/no-such-page', '/c', '/c/a/b', '/o', '/o/a/b', '/capsule', '/capsule/a/b', '/try/capsule', '/specimen', '/specimen.txt', '/_headers', '/_redirects', '/.env']) {
   const res = await get(path);
   if (res.status !== 404) failures.push(`${path}: expected 404, got ${res.status}`);
   else if (hash(res.body) !== hash(read('404.html'))) failures.push(`${path}: not the 404 page`);

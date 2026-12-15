@@ -1,12 +1,14 @@
 'use client';
 
 import type { Reply, RevealMedia } from '@tc/contracts';
+import type { OpenedLetter } from '@tc/crypto/v2';
 import { Button, Hallmark, Record, useToast } from '@tc/ui-web';
 import { zipSync } from 'fflate';
 import { useEffect, useRef, useState } from 'react';
 import { revealApi } from '../../lib/api-client';
-import { decryptEnclosure } from '../../lib/enclosure-media';
-import { sealReply } from '../../lib/reply-crypto';
+import { openEnclosure } from '../../lib/enclosure-media';
+import { encryptReply, type ReplyThread } from '../../lib/reply-crypto';
+import { readFiles, withFileInfo } from '../../lib/v2/letter';
 import { Correspondence } from '../reply/Correspondence';
 import { EnclosureViewer } from '../enclosure/EnclosureViewer';
 import { envelopeText } from '../../lib/letter-envelope';
@@ -34,7 +36,8 @@ function RecordAtRest({
   senderName,
   letterText,
   media,
-  capsuleKey,
+  opened,
+  thread,
   location,
   replyPrompt,
   allowDownload,
@@ -44,7 +47,8 @@ function RecordAtRest({
   senderName: string;
   letterText: string;
   media: RevealMedia[];
-  capsuleKey: Uint8Array;
+  opened: OpenedLetter;
+  thread: ReplyThread;
   location: { lat: number; lng: number; name: string } | null;
   replyPrompt: string | null;
   allowDownload: boolean;
@@ -82,7 +86,7 @@ function RecordAtRest({
   }, [token]);
 
   async function sendReply(text: string) {
-    const { reply } = await revealApi.reply(token, await sealReply(capsuleKey, text));
+    const { reply } = await revealApi.reply(token, await encryptReply(thread, 'recipient', text));
     setReplies((prev) => [...prev, reply]);
     show('Sent.');
   }
@@ -105,7 +109,11 @@ function RecordAtRest({
           );
           continue;
         }
-        files[item.originalName ?? `${item.id}.${item.kind}`] = await decryptEnclosure(item.viewUrl, capsuleKey);
+        try {
+          files[item.originalName ?? `${item.id}.${item.kind}`] = await openEnclosure(item.viewUrl, opened, item.id);
+        } catch {
+          released.push(`${item.originalName ?? 'An enclosure'} — could not be opened, so it is not in this copy.`);
+        }
       }
       if (released.length > 0) {
         files['released.txt'] = new TextEncoder().encode(
@@ -149,6 +157,14 @@ function RecordAtRest({
         ))}
       </div>
 
+      {opened.problems.length > 0 ? (
+        <div role="alert" className="text-[length:var(--text-body-s)] text-[var(--color-danger)]">
+          {opened.problems.map((problem) => (
+            <p key={problem}>{problem}</p>
+          ))}
+        </div>
+      ) : null}
+
       {media.length > 0 ? (
         <section className="flex flex-col gap-3">
           {media.map((item) => (
@@ -162,7 +178,7 @@ function RecordAtRest({
                 // now, and a thrown error is a better answer than passing
                 // `null` down into the decrypt path.
                 if (!item.viewUrl) throw new Error('This enclosure was released from storage');
-                return decryptEnclosure(item.viewUrl, capsuleKey);
+                return openEnclosure(item.viewUrl, opened, item.id);
               }}
             />
           ))}
@@ -183,7 +199,7 @@ function RecordAtRest({
       {replyPrompt ? <p className="text-[length:var(--text-body-s)] text-secondary">{replyPrompt}</p> : null}
       <Correspondence
         replies={replies}
-        capsuleKey={capsuleKey}
+        thread={thread}
         theirName={senderName}
         viewerIs="recipient"
         onSend={sendReply}
@@ -224,9 +240,9 @@ export function RevealCeremony({
   token,
   publicId,
   senderName,
-  contentDoc,
-  media,
-  capsuleKey,
+  opened,
+  thread,
+  media: served,
   location,
   replyPrompt,
   allowDownload,
@@ -235,9 +251,9 @@ export function RevealCeremony({
   token: string;
   publicId: string;
   senderName: string;
-  contentDoc: unknown;
+  opened: OpenedLetter;
+  thread: ReplyThread;
   media: RevealMedia[];
-  capsuleKey: Uint8Array;
   location: { lat: number; lng: number; name: string } | null;
   replyPrompt: string | null;
   allowDownload: boolean;
@@ -248,7 +264,10 @@ export function RevealCeremony({
   // the constitution — and §V.7 immediately guarantees the *document* is never
   // gated, only the animation.
   const transit = useTransit(!alreadyOpened);
-  const letterText = renderDoc(contentDoc);
+  const letterText = renderDoc(opened.letter);
+  // Names, types and notes travel inside the letter; the server holds placeholders.
+  const files = readFiles(opened.letter);
+  const media = served.map((item) => withFileInfo(item, files));
 
   if (alreadyOpened) {
     return (
@@ -271,7 +290,8 @@ export function RevealCeremony({
             senderName={senderName}
             letterText={letterText}
             media={media}
-            capsuleKey={capsuleKey}
+            opened={opened}
+            thread={thread}
             location={location}
             replyPrompt={replyPrompt}
             allowDownload={allowDownload}
@@ -324,7 +344,8 @@ export function RevealCeremony({
           senderName={senderName}
           letterText={letterText}
           media={media}
-          capsuleKey={capsuleKey}
+          opened={opened}
+          thread={thread}
           location={location}
           replyPrompt={replyPrompt}
           allowDownload={allowDownload}

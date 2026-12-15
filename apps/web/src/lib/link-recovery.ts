@@ -1,44 +1,48 @@
-import { encodeCapsuleKeyForLink, unwrapCapsuleKeyForOwner, unwrapMasterKeyWithPassword } from '@tc/crypto';
-import { buildRecipientLink } from './share-links';
+/**
+ * A replacement recipient link, built in the owner's browser. The device passphrase is asked for every time: this
+ * hands out the key to a capsule, so it is not left to a cached unlock. Only the request for a new token reaches the
+ * server, and only after the key has opened and the passphrase for the link has been accepted.
+ */
+import { buildShareLink, newPassphraseProblem, openCapsuleKey, CUSTOM_LINK_PASSPHRASE_MIN_CODE_POINTS, type PassphraseChoice } from '@tc/crypto/v2';
+import { unlockOnDevice, type KeysApi } from './v2/account-keys';
+import type { DeviceStore } from './v2/device-store';
 
-/** The owner's password did not open their master key. Nothing was requested from the server. */
-export class WrongPasswordError extends Error {
+export class WrongPassphraseError extends Error {
   constructor() {
-    super('wrong password');
-    this.name = 'WrongPasswordError';
+    super('wrong_passphrase');
+    this.name = 'WrongPassphraseError';
   }
 }
 
-/**
- * Makes a replacement link for one recipient (F1 Phase 0b).
- *
- * Order matters: the password is checked first, in this browser, and only if it opens the master key
- * does the single server request go out. That request carries no body and no key. The capsule key is
- * unwrapped into local variables, used once to build the link, and zeroed before this returns. Nothing
- * here writes to storage, logs, or reports telemetry: do not add any.
- */
-export async function recoverRecipientLink(input: {
-  masterKeyWrap: string;
-  password: string;
+export interface RecoverLinkInput {
+  userId: string;
+  devicePassphrase: string;
+  store: DeviceStore;
+  keys: KeysApi;
+  capsuleId: string;
+  recipientId: string;
   ownerKeyWrap: string;
+  linkPassphrase: PassphraseChoice | null;
   origin: string;
   requestNewToken: () => Promise<string>;
-}): Promise<string> {
-  let masterKey: Uint8Array;
+}
+
+export async function recoverRecipientLink(input: RecoverLinkInput): Promise<string> {
+  const { capsuleId, recipientId, linkPassphrase } = input;
+  let unlocked;
   try {
-    masterKey = await unwrapMasterKeyWithPassword(input.masterKeyWrap, input.password);
+    unlocked = await unlockOnDevice(input.keys, input.store, input.userId, input.devicePassphrase);
   } catch {
-    throw new WrongPasswordError();
+    throw new WrongPassphraseError();
   }
-  let capsuleKey: Uint8Array | null = null;
-  try {
-    capsuleKey = await unwrapCapsuleKeyForOwner(input.ownerKeyWrap, masterKey);
-    const token = await input.requestNewToken();
-    return buildRecipientLink(input.origin, token, encodeCapsuleKeyForLink(capsuleKey));
-  } finally {
-    masterKey.fill(0);
-    capsuleKey?.fill(0);
+  const capsuleKey = await openCapsuleKey(unlocked, capsuleId, input.ownerKeyWrap);
+  // Checked first: the old link stops working the moment a new token is made.
+  if (linkPassphrase) {
+    const problem = newPassphraseProblem(linkPassphrase.passphrase, CUSTOM_LINK_PASSPHRASE_MIN_CODE_POINTS);
+    if (problem) throw new Error(problem);
   }
+  const token = await input.requestNewToken();
+  return buildShareLink({ origin: input.origin, token, capsuleKey, capsuleId, recipientId, passphrase: linkPassphrase });
 }
 
 /** Whether the owner may ask for a replacement link: sealed, recipient not opened or blocked. Mirrors the API. */

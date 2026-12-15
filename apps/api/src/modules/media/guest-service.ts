@@ -10,6 +10,8 @@ import { assertCanPatch, commitActualStorageUsage } from '../capsules/index.js';
 import { getStorageAdapter } from './get-adapter.js';
 import { adjustCapsuleSizeBytes, buildStorageKey } from './service.js';
 import { toMediaItem } from './mappers.js';
+import { discardUnlessNewFormat } from './format-check.js';
+import { v2Enabled } from '../protocol/index.js';
 import { mimeToKind } from './mime.js';
 
 type MediaRow = typeof mediaItems.$inferSelect;
@@ -162,6 +164,9 @@ export async function completeGuestMedia(
     throw ApiError.uploadIncomplete('Uploaded object was not found in storage');
   }
 
+  const newFormat = v2Enabled();
+  if (newFormat) await discardUnlessNewFormat(db, adapter, mediaId, row.storageKey);
+
   // Same authoritative re-check the owner path now does — see the doc
   // comment on `commitActualStorageUsage`. `assertGuestWithinQuota` above
   // only ever guarded the client's *declared* size at ticket time.
@@ -177,7 +182,7 @@ export async function completeGuestMedia(
         .set({
           status: 'ready',
           sizeBytes: head.sizeBytes,
-          encMeta: input.encMeta ?? null,
+          encMeta: newFormat ? null : (input.encMeta ?? null),
           durationMs: input.durationMs ?? null,
           width: input.width ?? null,
           height: input.height ?? null,

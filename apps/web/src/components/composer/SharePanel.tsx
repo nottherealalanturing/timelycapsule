@@ -11,7 +11,7 @@ export interface ShareItem {
 }
 
 /**
- * Shown once, right after sealing, when the recipients were not emailed a link. The links are built in
+ * Shown once, right after sealing: no email ever carries a link, so the owner hands them over. The links are built in
  * this browser from the capsule key (see `buildShareLinks`) and never leave it except by the owner's own
  * action here (clipboard, the device share sheet, or their own mail app). No request, no logging, no
  * telemetry: do not add any.

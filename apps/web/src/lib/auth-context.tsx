@@ -1,20 +1,16 @@
 'use client';
 
 import type { User } from '@tc/contracts';
-import {
-  formatRecoveryCode,
-  generateMasterKey,
-  generateRecoveryCode,
-  wrapMasterKeyWithPassword,
-  wrapMasterKeyWithRecoveryCode,
-} from '@tc/crypto';
+import { unwrapMasterKeyWithPassword } from '@tc/crypto';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
 import { track } from './analytics';
 import { authApi } from './api-client';
-import { useMasterKey } from './master-key-context';
+import { useKeys } from './keys-context';
 import { loadSessionUser } from './session-user';
 import { clearTokens, getTokens, setTokens } from './token-store';
+import { accountKind } from './v2/account-kind';
+import { isMarkedNewFormat } from './v2/device-store';
 
 const ME_QUERY_KEY = ['me'] as const;
 
@@ -23,21 +19,10 @@ interface AuthContextValue {
   loading: boolean;
   /** True while the server cannot be reached to load the account. `loading` stays true too, so no guard redirects. */
   unavailable: boolean;
-  /**
-   * Resolves with the one-time formatted recovery kit — the caller MUST
-   * show it to the user before navigating away (06 §A "mandatory nag").
-   * Also resolves with the raw master key so the caller can, when a guest
-   * capsule is being claimed, re-wrap its on-device key under it (T-15b's
-   * documented gap — see signup/page.tsx).
-   */
-  signup: (input: {
-    email: string;
-    password: string;
-    displayName: string;
-    guestToken?: string;
-  }) => Promise<{ user: User; recoveryKit: string; masterKey: Uint8Array }>;
+  /** Creates the account only. Its keys are made next, by `KeyGate`. */
+  signup: (input: { email: string; password: string; displayName: string }) => Promise<User>;
   login: (input: { email: string; password: string }) => Promise<User>;
-  googleOAuth: (idToken: string, guestToken?: string) => Promise<User>;
+  googleOAuth: (idToken: string) => Promise<User>;
   logout: () => Promise<void>;
   refreshUser: () => Promise<void>;
   setUser: (user: User | null) => void;
@@ -76,7 +61,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const timer = setTimeout(() => setHasTokens(Boolean(getTokens())), 0);
     return () => clearTimeout(timer);
   }, []);
-  const { setMasterKey, clearMasterKey, unlockWithPassword } = useMasterKey();
+  const { setKeys, clearKeys } = useKeys();
 
   const { data, isLoading, isError } = useQuery({
     queryKey: ME_QUERY_KEY,
@@ -112,56 +97,49 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const signup: AuthContextValue['signup'] = useCallback(
     async (input) => {
-      // Generate + wrap the owner master key entirely client-side before it
-      // ever reaches the server (06 §A) — the server only ever stores the
-      // two resulting ciphertexts (masterKeyWrap/recoveryKeyWrap).
-      const masterKey = generateMasterKey();
-      const masterKeyWrap = await wrapMasterKeyWithPassword(masterKey, input.password);
-      const recoveryCodeBytes = generateRecoveryCode();
-      const recoveryKeyWrap = await wrapMasterKeyWithRecoveryCode(masterKey, recoveryCodeBytes);
-      const recoveryKit = formatRecoveryCode(recoveryCodeBytes);
-
-      const { user: newUser, tokens } = await authApi.signup({ ...input, masterKeyWrap, recoveryKeyWrap, guestToken: input.guestToken });
+      const { user: newUser, tokens } = await authApi.signup(input);
+      clearKeys();
       setTokens(tokens);
+      setHasTokens(true);
       setUser(newUser);
-      // Already unwrapped in memory from generation above — no need to
-      // round-trip through unlockWithPassword.
-      setMasterKey(masterKey);
       track('signup_completed');
-      return { user: newUser, recoveryKit, masterKey };
+      return newUser;
     },
-    [setUser, setMasterKey],
+    [setUser, clearKeys],
   );
 
   const login: AuthContextValue['login'] = useCallback(
     async (input) => {
       const { user: loggedInUser, tokens } = await authApi.login(input);
+      clearKeys();
       setTokens(tokens);
+      setHasTokens(true);
       setUser(loggedInUser);
-      if (loggedInUser.masterKeyWrap) {
-        // A wrong password would already have failed authApi.login() above,
-        // so this unwrap is expected to succeed; if it doesn't (e.g. a
-        // corrupted wrap), login still proceeds — the composer's unlock
-        // gate is what actually enforces having a usable key.
+      // Only older accounts have a key that the sign-in password opens. A wrap that will not open leaves the
+      // person signed in; `KeyGate` asks again when the key is needed.
+      if (accountKind(loggedInUser, isMarkedNewFormat(loggedInUser.id)) === 'legacy' && loggedInUser.masterKeyWrap) {
         try {
-          await unlockWithPassword(loggedInUser.masterKeyWrap, input.password);
+          const masterKey = await unwrapMasterKeyWithPassword(loggedInUser.masterKeyWrap, input.password);
+          setKeys({ kind: 'legacy', userId: loggedInUser.id, masterKey });
         } catch {
-          clearMasterKey();
+          clearKeys();
         }
       }
       return loggedInUser;
     },
-    [setUser, unlockWithPassword, clearMasterKey],
+    [setUser, setKeys, clearKeys],
   );
 
   const googleOAuth: AuthContextValue['googleOAuth'] = useCallback(
-    async (idToken, guestToken) => {
-      const { user: oauthUser, tokens } = await authApi.googleOAuth({ idToken, guestToken });
+    async (idToken) => {
+      const { user: oauthUser, tokens } = await authApi.googleOAuth({ idToken });
+      clearKeys();
       setTokens(tokens);
+      setHasTokens(true);
       setUser(oauthUser);
       return oauthUser;
     },
-    [setUser],
+    [setUser, clearKeys],
   );
 
   const logout = useCallback(async () => {
@@ -169,10 +147,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       await authApi.logout();
     } finally {
       clearTokens();
+      setHasTokens(false);
       setUser(null);
-      clearMasterKey();
+      clearKeys();
     }
-  }, [setUser, clearMasterKey]);
+  }, [setUser, clearKeys]);
 
   return (
     <AuthContext.Provider

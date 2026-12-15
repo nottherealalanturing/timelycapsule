@@ -20,7 +20,7 @@ import { ARGON2ID_PARAMS } from './constants';
  * Do NOT change ARGON2ID_PARAMS to make this "easier" — doing so would
  * break compatibility with every already-server-stored masterKeyWrap.
  */
-export async function deriveKeyFromPassword(password: string, salt: Uint8Array): Promise<Uint8Array> {
+export async function deriveKeyFromPassword(password: string | Uint8Array, salt: Uint8Array): Promise<Uint8Array> {
   await sodium.ready;
   // libsodium's crypto_pwhash expresses memory in bytes; the shared
   // ARGON2ID_PARAMS.memorySize is KiB (hash-wasm's own unit) — this is the

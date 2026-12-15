@@ -1,0 +1,15 @@
+{
+  // These tests drive the API with the client crypto library, which needs the DOM's WebCrypto types.
+  // Checked apart so those types never reach the server's own build.
+  "extends": "./tsconfig.json",
+  "compilerOptions": { "noEmit": true, "rootDir": "../..", "lib": ["ES2022", "DOM"] },
+  "include": [
+    "src/types/*.d.ts",
+    "src/modules/protocol/test-helpers.ts",
+    "src/modules/protocol/permissions.test.ts",
+    "src/modules/protocol/new-format.test.ts",
+    "src/modules/protocol/legacy-guest-pause.test.ts",
+    "src/modules/protocol/keys-lifecycle.test.ts"
+  ],
+  "exclude": []
+}

@@ -1,15 +1,20 @@
 import {
   CompleteMediaRequestSchema,
+  ClaimGuestRequestSchema,
   CreateGuestCapsuleRequestSchema,
   CreateMediaTicketRequestSchema,
   PatchGuestCapsuleRequestSchema,
   PatchMediaRequestSchema,
+  SealCapsuleRequestSchema,
 } from '@tc/contracts';
 import { Router } from 'express';
 import { z } from 'zod';
 import type { Database } from '../../db/client.js';
 import { rateLimit } from '../../middleware/rate-limit.js';
 import { validate } from '../../middleware/validate.js';
+import { requireAuth } from '../auth/index.js';
+import { assertCurrentClientWhenV2, assertV2Enabled, isCurrentClient, requireCreationOpen } from '../protocol/index.js';
+import { claimWithWraps } from './claim-with-wraps.js';
 import {
   completeGuestMedia,
   createGuestMediaTicket,
@@ -28,7 +33,36 @@ const MediaParamsSchema = z.object({ id: z.string().uuid() });
 export function guestRouter(db: Database): Router {
   const router = Router();
 
-  router.post('/guest/sessions', rateLimit({ windowMs: 60 * 60 * 1000, max: 20 }), async (req, res, next) => {
+  // Once the new format is in force an older client cannot create or change guest data.
+  router.use('/guest', (req, _res, next) => {
+    try {
+      if (req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS') {
+        assertCurrentClientWhenV2(isCurrentClient(req));
+      }
+      next();
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Signed in, with keys already registered (the gate limits this to new-format accounts).
+  router.post(
+    '/guest/claim',
+    requireAuth(),
+    requireCreationOpen,
+    rateLimit({ windowMs: 15 * 60 * 1000, max: 20, keyFn: (r) => r.user?.id ?? (r.ip ?? 'unknown') }),
+    validate({ body: ClaimGuestRequestSchema }),
+    async (req, res, next) => {
+      try {
+        assertV2Enabled();
+        res.json({ claimed: await claimWithWraps(db, req.user!.id, req.body.guestToken, req.body.wraps) });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post('/guest/sessions', requireCreationOpen, rateLimit({ windowMs: 60 * 60 * 1000, max: 20 }), async (req, res, next) => {
     try {
       const result = await createGuestSession(db, req.ip);
       res.status(201).json(result);
@@ -39,6 +73,7 @@ export function guestRouter(db: Database): Router {
 
   router.post(
     '/guest/capsules',
+    requireCreationOpen,
     rateLimit({ windowMs: 60 * 60 * 1000, max: 10 }),
     requireGuestSession(db),
     validate({ body: CreateGuestCapsuleRequestSchema }),
@@ -54,6 +89,7 @@ export function guestRouter(db: Database): Router {
 
   router.patch(
     '/guest/capsules/:id',
+    requireCreationOpen,
     requireGuestSession(db),
     validate({ params: CapsuleParamsSchema, body: PatchGuestCapsuleRequestSchema }),
     async (req, res, next) => {
@@ -77,6 +113,7 @@ export function guestRouter(db: Database): Router {
 
   router.post(
     '/guest/capsules/:id/media/tickets',
+    requireCreationOpen,
     rateLimit({ windowMs: 15 * 60 * 1000, max: 60, keyFn: (r) => r.guestSession?.id ?? (r.ip ?? 'unknown') }),
     requireGuestSession(db),
     validate({ params: CapsuleParamsSchema, body: CreateMediaTicketRequestSchema }),
@@ -92,6 +129,7 @@ export function guestRouter(db: Database): Router {
 
   router.post(
     '/guest/media/:id/complete',
+    requireCreationOpen,
     rateLimit({ windowMs: 15 * 60 * 1000, max: 60, keyFn: (r) => r.guestSession?.id ?? (r.ip ?? 'unknown') }),
     requireGuestSession(db),
     validate({ params: MediaParamsSchema, body: CompleteMediaRequestSchema }),
@@ -139,12 +177,13 @@ export function guestRouter(db: Database): Router {
 
   router.post(
     '/guest/capsules/:id/seal',
+    requireCreationOpen,
     rateLimit({ windowMs: 60 * 60 * 1000, max: 10 }),
     requireGuestSession(db),
-    validate({ params: CapsuleParamsSchema }),
+    validate({ params: CapsuleParamsSchema, body: SealCapsuleRequestSchema }),
     async (req, res, next) => {
       try {
-        const result = await sealGuestCapsule(db, req.guestSession!.id, req.params.id as string);
+        const result = await sealGuestCapsule(db, req.guestSession!.id, req.params.id as string, req.body.baseContentSha256);
         res.status(200).json(result);
       } catch (err) {
         next(err);

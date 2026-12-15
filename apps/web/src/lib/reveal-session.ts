@@ -14,6 +14,8 @@ export type RevealOutcome =
   | { kind: 'loaded'; response: RevealResponse }
   | { kind: 'identity-needed' }
   | { kind: 'rate-limited' }
+  /** No answer, or a server fault: says nothing about the link. */
+  | { kind: 'unreachable' }
   | { kind: 'not-found' };
 
 export interface RevealGates {
@@ -51,6 +53,7 @@ export async function loadReveal(
     }
     if (err instanceof ApiClientError && err.status === 429) return { kind: 'rate-limited' };
     if (err instanceof ApiClientError && err.status === 404) clearIdentityProof(storage);
+    if (err instanceof ApiClientError && (err.status === 0 || err.status >= 500)) return { kind: 'unreachable' };
     return { kind: 'not-found' };
   }
 }

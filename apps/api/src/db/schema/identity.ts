@@ -1,5 +1,7 @@
 import {
+  bigint,
   boolean,
+  check,
   customType,
   date,
   index,
@@ -11,6 +13,7 @@ import {
   uniqueIndex,
   uuid,
 } from 'drizzle-orm/pg-core';
+import { sql } from 'drizzle-orm';
 import { citext, inet } from './custom-types';
 import { oauthProviderEnum, otpPurposeEnum, platformEnum, userStatusEnum } from './enums';
 
@@ -46,6 +49,12 @@ export const users = pgTable('users', {
   // Both null for accounts created before this column existed and for
   // OAuth-only accounts with no password to derive a wrap key from (T-11
   // decisions log: composer prompts those users to set a password first).
+  /**
+   * Which key scheme the account uses: 'none' (no keys), 'legacy' (the two wraps below) or 'v2'
+   * (schema/keys.ts). Database triggers (migration 0016) stop the wraps and this value being changed
+   * outside the approved flows, whatever server code is running.
+   */
+  cryptoVersion: text('crypto_version').notNull().default('none'),
   masterKeyWrap: bytea('master_key_wrap'),
   recoveryKeyWrap: bytea('recovery_key_wrap'),
   totpSecretEnc: text('totp_secret_enc'),
@@ -59,7 +68,18 @@ export const users = pgTable('users', {
 }, (t) => [
   uniqueIndex('users_email_unique').on(t.email),
   uniqueIndex('users_handle_unique').on(t.handle),
+  check('users_crypto_version_check', sql`${t.cryptoVersion} IN ('none','legacy','v2')`),
 ]);
+
+/** Older key wraps replaced by a password change, written by a trigger. Never served or exported. */
+export const accountKeyHistory = pgTable('account_key_history', {
+  id: bigint('id', { mode: 'number' }).primaryKey().generatedAlwaysAsIdentity(),
+  userId: uuid('user_id')
+    .notNull()
+    .references(() => users.id, { onDelete: 'cascade' }),
+  masterKeyWrap: bytea('master_key_wrap').notNull(),
+  replacedAt: timestamp('replaced_at', { withTimezone: true }).notNull().defaultNow(),
+});
 
 export const oauthAccounts = pgTable('oauth_accounts', {
   id: uuid('id').primaryKey().defaultRandom(),

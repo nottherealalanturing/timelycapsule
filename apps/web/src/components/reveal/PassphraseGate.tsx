@@ -1,6 +1,5 @@
 'use client';
 
-import { unwrapCapsuleKeyWithPassphrase } from '@tc/crypto';
 import { Button, Input } from '@tc/ui-web';
 import { useState } from 'react';
 
@@ -13,12 +12,11 @@ const THROTTLE_STEPS_MS = [0, 1000, 2000, 4000, 8000];
  */
 export function PassphraseGate({
   hint,
-  wrappedKeyB64,
-  onUnwrapped,
+  open,
 }: {
   hint: string;
-  wrappedKeyB64: string;
-  onUnwrapped: (capsuleKey: Uint8Array) => void;
+  /** Throws when the passphrase is not the one. */
+  open: (passphrase: string) => Promise<void>;
 }) {
   const [passphrase, setPassphrase] = useState('');
   const [attempts, setAttempts] = useState(0);
@@ -32,8 +30,7 @@ export function PassphraseGate({
     if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
 
     try {
-      const key = await unwrapCapsuleKeyWithPassphrase(wrappedKeyB64, passphrase);
-      onUnwrapped(key);
+      await open(passphrase);
     } catch {
       setAttempts((n) => n + 1);
       setError("That passphrase didn't work. Try again.");

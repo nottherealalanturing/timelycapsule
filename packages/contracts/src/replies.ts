@@ -31,6 +31,8 @@ export type Reply = z.infer<typeof ReplySchema>;
  */
 export const WriteReplyRequestSchema = z.object({
   bodyEnc: z.string().min(1).max(8192),
+  /** New-format replies: chosen on the device and bound into the encryption. Used as the reply's id. */
+  messageId: z.string().uuid().optional(),
 });
 export type WriteReplyRequest = z.infer<typeof WriteReplyRequestSchema>;
 

@@ -1,17 +1,26 @@
 import type { AuthResponse, PatchMeRequest, User } from '@tc/contracts';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import type { Database } from '../../db/client.js';
 import { oauthAccounts, users } from '../../db/schema/index.js';
 import { ApiError } from '../../lib/errors.js';
-import { sendNewDeviceAlert } from '../email/index.js';
+import { sendEmailChanged, sendNewDeviceAlert } from '../email/index.js';
+import { logger } from '../../logger.js';
 import { claimGhostRecipients } from './ghost-claim.js';
 import { AccountChangedError, lockStillUnverified, quarantineUnverifiedAccount } from './quarantine.js';
 import { claimGuestSession } from '../guest/index.js';
+import {
+  assertClientMayUseAccount,
+  assertCreationOpen,
+  assertCurrentClientWhenV2,
+  v2Enabled,
+  v2NotEnabled,
+} from '../protocol/index.js';
 import { verifyGoogleIdToken, type GoogleIdTokenPayload } from './google.js';
 import {
-  consumeChangeEmailCode,
+  checkChangeEmailCode,
   consumeEmailVerifyCode,
   consumePasswordResetToken,
+  invalidateOutstandingCodes,
   issueChangeEmailCode,
   issueEmailVerifyCode,
   issuePasswordResetToken,
@@ -44,16 +53,63 @@ function toUserResponse(user: UserRow): User {
     locale: user.locale,
     status: user.status,
     emailVerifiedAt: user.emailVerifiedAt?.toISOString() ?? null,
-    masterKeyWrap: user.masterKeyWrap ? user.masterKeyWrap.toString('base64') : null,
+    // Older wraps are served to older accounts only, never to a new-format one.
+    hasPassword: Boolean(user.passwordHash),
+    masterKeyWrap: user.cryptoVersion !== 'v2' && user.masterKeyWrap ? user.masterKeyWrap.toString('base64') : null,
+    cryptoVersion: user.cryptoVersion as User['cryptoVersion'],
     createdAt: user.createdAt.toISOString(),
   };
 }
 
+/** While the new format is off, signup carries the two older wraps. Once it is on, it carries no key at all. */
+function olderSignupWraps(
+  input: { masterKeyWrap?: string; recoveryKeyWrap?: string },
+  currentClient: boolean,
+): { masterKeyWrap?: Buffer; recoveryKeyWrap?: Buffer } {
+  if (v2Enabled()) {
+    if (input.masterKeyWrap || input.recoveryKeyWrap) throw keyNotAccepted();
+    return {};
+  }
+  if (!input.masterKeyWrap || !input.recoveryKeyWrap) {
+    throw currentClient ? v2NotEnabled() : ApiError.validationFailed({ masterKeyWrap: 'Required', recoveryKeyWrap: 'Required' });
+  }
+  return {
+    masterKeyWrap: Buffer.from(input.masterKeyWrap, 'base64'),
+    recoveryKeyWrap: Buffer.from(input.recoveryKeyWrap, 'base64'),
+  };
+}
+
+const keyNotAccepted = () => new ApiError('forbidden_field', 'This request may not carry an encryption key.', 400);
+
+/** An older wrap is accepted only for an older account (or, while the new format is off, a keyless one). */
+function assertWrapAllowed(cryptoVersion: string, masterKeyWrap: string | undefined): void {
+  if (masterKeyWrap && (cryptoVersion === 'v2' || (v2Enabled() && cryptoVersion !== 'legacy'))) throw keyNotAccepted();
+}
+
+/**
+ * The one place a password and an older wrap are written. The setting lets the database's guard
+ * (migration 0016) accept the re-wrap; it lasts for this transaction only.
+ */
+async function writePassword(db: Database, userId: string, passwordHash: string, masterKeyWrap: string | undefined): Promise<void> {
+  await db.transaction(async (tx) => {
+    await tx.execute(sql`select set_config('tc.key_rewrap', ${userId}, true)`);
+    await tx
+      .update(users)
+      .set({ passwordHash, ...(masterKeyWrap ? { masterKeyWrap: Buffer.from(masterKeyWrap, 'base64') } : {}), updatedAt: new Date() })
+      .where(eq(users.id, userId));
+  });
+}
+
 export async function signup(
   db: Database,
-  input: { email: string; password: string; displayName: string; masterKeyWrap: string; recoveryKeyWrap: string; guestToken?: string },
+  input: { email: string; password: string; displayName: string; masterKeyWrap?: string; recoveryKeyWrap?: string; guestToken?: string },
   meta: DeviceMeta,
+  currentClient = false,
 ): Promise<AuthResponse> {
+  assertCreationOpen();
+  // Once the new format is in force an older app can no longer create an account.
+  assertCurrentClientWhenV2(currentClient);
+  const wraps = olderSignupWraps(input, currentClient);
   const [existing] = await db.select().from(users).where(eq(users.email, input.email)).limit(1);
   if (existing) {
     throw ApiError.emailAlreadyRegistered();
@@ -67,8 +123,8 @@ export async function signup(
       passwordHash,
       displayName: input.displayName,
       status: 'unverified',
-      masterKeyWrap: Buffer.from(input.masterKeyWrap, 'base64'),
-      recoveryKeyWrap: Buffer.from(input.recoveryKeyWrap, 'base64'),
+      // With wraps the database marks the account 'legacy'; without, it stays 'none' until keys are registered.
+      ...wraps,
     })
     .returning() as [UserRow];
 
@@ -83,6 +139,7 @@ export async function login(
   db: Database,
   input: { email: string; password: string },
   meta: DeviceMeta,
+  currentClient = false,
 ): Promise<AuthResponse> {
   const [user] = await db.select().from(users).where(eq(users.email, input.email)).limit(1);
   if (!user || !user.passwordHash) {
@@ -97,6 +154,8 @@ export async function login(
   if (user.status === 'suspended' || user.status === 'deleted') {
     throw ApiError.forbidden('Account is not active');
   }
+  // Before anything is changed: an older app cannot use a new-format or keyless account.
+  assertClientMayUseAccount(currentClient, user.cryptoVersion);
 
   if (await isNewDevice(db, user.id, meta)) {
     await sendNewDeviceAlert(db, user.email, meta.ip);
@@ -131,6 +190,7 @@ export async function googleOAuth(
   verify: (token: string) => Promise<GoogleIdTokenPayload> = verifyGoogleIdToken,
   guestToken?: string,
   attempt = 0,
+  currentClient = false,
 ): Promise<{ created: boolean } & AuthResponse> {
   const payload = await verify(idToken);
   if (!payload.emailVerified) {
@@ -161,6 +221,7 @@ export async function googleOAuth(
     // the address. Otherwise anyone could register a victim's address first
     // and keep their password once the victim arrives through Google.
     if (existingUser?.emailVerifiedAt) {
+      assertClientMayUseAccount(currentClient, existingUser.cryptoVersion);
       await db.insert(oauthAccounts).values({
         userId: existingUser.id,
         provider: 'google',
@@ -172,6 +233,9 @@ export async function googleOAuth(
         // Never a way around a suspension: refused, and left exactly as it is.
         throw ApiError.forbidden('Account is not active');
       }
+      // Everything from here creates an account.
+      assertCreationOpen();
+      assertCurrentClientWhenV2(currentClient);
       let replacement: UserRow;
       try {
         replacement = await db.transaction(async (tx) => {
@@ -197,7 +261,7 @@ export async function googleOAuth(
         });
       } catch (err) {
         if (err instanceof AccountChangedError && attempt === 0) {
-          return googleOAuth(db, idToken, meta, verify, guestToken, attempt + 1);
+          return googleOAuth(db, idToken, meta, verify, guestToken, attempt + 1, currentClient);
         }
         throw err;
       }
@@ -211,6 +275,7 @@ export async function googleOAuth(
   if (user.status === 'suspended' || user.status === 'deleted') {
     throw ApiError.forbidden('Account is not active');
   }
+  if (!created) assertClientMayUseAccount(currentClient, user.cryptoVersion);
 
   await claimGuestSession(db, user.id, guestToken);
 
@@ -277,17 +342,28 @@ export async function forgotPassword(db: Database, email: string): Promise<void>
  * changePassword's existing pattern below. No transaction needed beyond
  * that for this specific invariant.
  */
-export async function resetPassword(db: Database, token: string, newPassword: string, masterKeyWrap?: string): Promise<void> {
+export async function resetPassword(
+  db: Database,
+  token: string,
+  newPassword: string,
+  masterKeyWrap?: string,
+  currentClient = false,
+): Promise<void> {
+  // Checked before the token is spent, so a refused request can be corrected and sent again.
+  const account = await accountForResetToken(db, token, currentClient);
+  assertWrapAllowed(account.cryptoVersion, masterKeyWrap);
   const userId = await consumePasswordResetToken(db, token);
   const passwordHash = await hashPassword(newPassword);
-  await db
-    .update(users)
-    .set({
-      passwordHash,
-      ...(masterKeyWrap ? { masterKeyWrap: Buffer.from(masterKeyWrap, 'base64') } : {}),
-    })
-    .where(eq(users.id, userId));
+  await writePassword(db, userId, passwordHash, masterKeyWrap);
   await revokeAllSessions(db, userId);
+}
+
+async function accountForResetToken(db: Database, token: string, currentClient: boolean): Promise<UserRow> {
+  const userId = await verifyPasswordResetToken(db, token);
+  const [account] = await db.select().from(users).where(eq(users.id, userId)).limit(1);
+  if (!account) throw ApiError.invalidOrExpiredCode();
+  assertClientMayUseAccount(currentClient, account.cryptoVersion);
+  return account;
 }
 
 /**
@@ -299,10 +375,9 @@ export async function resetPassword(db: Database, token: string, newPassword: st
  * needed, not `select *`, so this can never accidentally widen into a
  * second way to read account data.
  */
-export async function getRecoveryKeyForResetToken(db: Database, token: string): Promise<string | null> {
-  const userId = await verifyPasswordResetToken(db, token);
-  const [row] = await db.select({ recoveryKeyWrap: users.recoveryKeyWrap }).from(users).where(eq(users.id, userId)).limit(1);
-  return row?.recoveryKeyWrap ? row.recoveryKeyWrap.toString('base64') : null;
+export async function getRecoveryKeyForResetToken(db: Database, token: string, currentClient = false): Promise<string | null> {
+  const account = await accountForResetToken(db, token, currentClient);
+  return account.cryptoVersion !== 'v2' && account.recoveryKeyWrap ? account.recoveryKeyWrap.toString('base64') : null;
 }
 
 export async function getMe(db: Database, userId: string): Promise<User> {
@@ -336,18 +411,21 @@ export async function changePassword(
   db: Database,
   userId: string,
   sessionId: string,
-  input: { currentPassword: string; newPassword: string; masterKeyWrap: string },
+  input: { currentPassword: string; newPassword: string; masterKeyWrap?: string },
 ): Promise<void> {
   const [user] = await db.select().from(users).where(eq(users.id, userId)).limit(1);
   if (!user || !user.passwordHash || !(await verifyPassword(user.passwordHash, input.currentPassword))) {
     throw ApiError.invalidCredentials();
   }
 
+  assertWrapAllowed(user.cryptoVersion, input.masterKeyWrap);
+  // Without the re-wrap the existing key would no longer open under the new password.
+  if (user.cryptoVersion === 'legacy' && user.masterKeyWrap && !input.masterKeyWrap) {
+    throw new ApiError('validation_failed', 'The key re-wrapped under the new password is required', 422, { masterKeyWrap: 'Required' });
+  }
+
   const passwordHash = await hashPassword(input.newPassword);
-  await db
-    .update(users)
-    .set({ passwordHash, masterKeyWrap: Buffer.from(input.masterKeyWrap, 'base64'), updatedAt: new Date() })
-    .where(eq(users.id, userId));
+  await writePassword(db, userId, passwordHash, input.masterKeyWrap);
 
   await revokeOtherSessions(db, userId, sessionId);
 }
@@ -363,8 +441,9 @@ export async function changePassword(
 export async function setInitialPassword(
   db: Database,
   userId: string,
-  input: { newPassword: string; masterKeyWrap: string; recoveryKeyWrap: string },
+  input: { newPassword: string; masterKeyWrap?: string; recoveryKeyWrap?: string },
 ): Promise<User> {
+  assertCreationOpen();
   const [user] = await db.select().from(users).where(eq(users.id, userId)).limit(1);
   if (!user) {
     throw ApiError.notFound('User not found');
@@ -372,6 +451,20 @@ export async function setInitialPassword(
   // An existing key is never replaced: that would strand everything wrapped under it.
   if (user.masterKeyWrap || user.recoveryKeyWrap) {
     throw ApiError.passwordAlreadySet();
+  }
+  // New format: the password protects no key, so this only adds a password to sign in with.
+  if (v2Enabled() || user.cryptoVersion === 'v2') {
+    if (input.masterKeyWrap || input.recoveryKeyWrap) throw keyNotAccepted();
+    if (user.passwordHash) throw ApiError.passwordAlreadySet();
+    const [updated] = await db
+      .update(users)
+      .set({ passwordHash: await hashPassword(input.newPassword), updatedAt: new Date() })
+      .where(eq(users.id, userId))
+      .returning();
+    return toUserResponse(updated!);
+  }
+  if (!input.masterKeyWrap || !input.recoveryKeyWrap) {
+    throw ApiError.validationFailed({ masterKeyWrap: 'Required', recoveryKeyWrap: 'Required' });
   }
   // No key but already a password (a reset on an account that never had a
   // key): allow creating the key only to someone who knows that password.
@@ -408,18 +501,48 @@ export async function requestEmailChange(db: Database, userId: string, newEmail:
   await issueChangeEmailCode(db, userId, newEmail);
 }
 
-export async function confirmEmailChange(db: Database, userId: string, code: string): Promise<User> {
+export async function confirmEmailChange(db: Database, userId: string, sessionId: string, code: string): Promise<User> {
   const [user] = await db.select().from(users).where(eq(users.id, userId)).limit(1);
   if (!user || !user.pendingEmail) {
     throw ApiError.invalidOrExpiredCode();
   }
+  const newEmail = user.pendingEmail;
 
-  await consumeChangeEmailCode(db, userId, code);
+  // Outside the transaction below: a wrong guess must stay counted even though the request fails.
+  await checkChangeEmailCode(db, userId, newEmail, code);
 
-  const [updated] = await db
-    .update(users)
-    .set({ email: user.pendingEmail, pendingEmail: null, emailVerifiedAt: new Date(), updatedAt: new Date() })
-    .where(eq(users.id, userId))
-    .returning();
-  return toUserResponse(updated!);
+  let updated: UserRow;
+  try {
+    updated = await db.transaction(async (tx) => {
+      const scoped = tx as unknown as Database;
+      const [row] = await scoped
+        .update(users)
+        .set({ email: newEmail, pendingEmail: null, emailVerifiedAt: new Date(), updatedAt: new Date() })
+        .where(and(eq(users.id, userId), eq(users.pendingEmail, newEmail)))
+        .returning();
+      if (!row) throw ApiError.invalidOrExpiredCode();
+      // Retires this code, plus codes and reset links already sent to the old address, and signs out other
+      // devices. It does not unlink Google sign-in: a linked Google account still opens this account.
+      await invalidateOutstandingCodes(scoped, userId);
+      await revokeOtherSessions(scoped, userId, sessionId);
+      return row;
+    });
+  } catch (err) {
+    // Someone registered the address after it was requested. The unique index is the check that cannot race.
+    if (!isUniqueViolation(err)) throw err;
+    await db.update(users).set({ pendingEmail: null, updatedAt: new Date() }).where(eq(users.id, userId));
+    throw ApiError.emailAlreadyRegistered();
+  }
+
+  // The change has happened: failing to say so must not report it as failed.
+  await sendEmailChanged(db, user.email).catch((err: unknown) => {
+    logger.error({ err, userId }, 'Could not send the email-changed notice');
+  });
+  return toUserResponse(updated);
+}
+
+/** Drizzle wraps the driver's error, so the Postgres code may sit one level down. */
+function isUniqueViolation(err: unknown): boolean {
+  const e = err as { code?: string; cause?: { code?: string } } | null;
+  return e?.code === '23505' || e?.cause?.code === '23505';
 }

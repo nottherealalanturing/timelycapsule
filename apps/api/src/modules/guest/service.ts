@@ -1,5 +1,5 @@
 import type { CreateGuestCapsuleRequest, GuestCapsuleResponse, PatchGuestCapsuleRequest } from '@tc/contracts';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import type { Database } from '../../db/client.js';
 import { audit } from '../../db/audit.js';
 import { ApiError } from '../../lib/errors.js';
@@ -8,6 +8,14 @@ import { capsuleRecipients, capsules, guestSessions, mediaItems, scheduledAction
 import { buildSealedEntitlementSnapshot, generateUniquePublicId, scheduleMediaRelease, type PlanLimits } from '../capsules/index.js';
 import { generateAccessToken, hashAccessToken } from '../recipients/index.js';
 import { generateGuestToken, hashGuestToken } from './token.js';
+import { getStorageAdapter, startsInNewFormat } from '../media/index.js';
+import {
+  assertNamesStoredContent,
+  assertNewFormat,
+  contentFormatRejected,
+  staleWrite,
+  v2Enabled,
+} from '../protocol/index.js';
 
 type GuestSessionRow = typeof guestSessions.$inferSelect;
 type CapsuleRow = typeof capsules.$inferSelect;
@@ -57,6 +65,8 @@ function toGuestCapsuleResponse(row: CapsuleRow, recipientToken?: string): Guest
     cover: row.cover as GuestCapsuleResponse['cover'],
     unlockAt: row.unlockAt ? row.unlockAt.toISOString() : null,
     sealedAt: row.sealedAt ? row.sealedAt.toISOString() : null,
+    // The guest wrote it and holds the only key: the device opens it, and checks its files against it.
+    contentDocEnc: row.contentDocEnc ? row.contentDocEnc.toString('base64') : null,
     ...(recipientToken ? { recipientToken } : {}),
   };
 }
@@ -93,10 +103,13 @@ export async function createGuestCapsule(db: Database, sessionId: string, input:
   // guest capsules (no email, so the scheduler's recipient_unlock handler
   // is a silent no-op; the guest shares the link themselves).
   const rawToken = generateAccessToken();
-  await db.insert(capsuleRecipients).values({ capsuleId: row.id, accessTokenHash: hashAccessToken(rawToken), status: 'notified' });
+  const [recipient] = await db
+    .insert(capsuleRecipients)
+    .values({ capsuleId: row.id, accessTokenHash: hashAccessToken(rawToken), status: 'notified' })
+    .returning({ id: capsuleRecipients.id });
 
   await audit(db, { actorType: 'guest', actorId: sessionId, action: 'capsule.created', subjectType: 'capsule', subjectId: row.id });
-  return toGuestCapsuleResponse(row, rawToken);
+  return { ...toGuestCapsuleResponse(row, rawToken), recipientId: recipient!.id };
 }
 
 export async function patchGuestCapsule(
@@ -105,31 +118,46 @@ export async function patchGuestCapsule(
   capsuleId: string,
   input: PatchGuestCapsuleRequest,
 ): Promise<GuestCapsuleResponse> {
-  const row = await findGuestCapsuleOrThrow(db, sessionId, capsuleId);
-  if (row.state !== 'draft') {
-    throw ApiError.guestCapsuleLocked();
-  }
-
   const contentDocEnc = input.contentDocEnc !== undefined ? (input.contentDocEnc ? Buffer.from(input.contentDocEnc, 'base64') : null) : undefined;
   const unlockAt = input.unlockAt !== undefined ? (input.unlockAt ? new Date(input.unlockAt) : null) : undefined;
+  await findGuestCapsuleOrThrow(db, sessionId, capsuleId);
 
-  const [updated] = (await db
-    .update(capsules)
-    .set({
-      ...(input.title !== undefined ? { title: input.title } : {}),
-      ...(input.cover !== undefined ? { cover: input.cover } : {}),
-      ...(input.teaser !== undefined ? { teaser: input.teaser } : {}),
-      ...(contentDocEnc !== undefined ? { contentDocEnc } : {}),
-      ...(unlockAt !== undefined ? { unlockAt } : {}),
-      updatedAt: new Date(),
-    })
-    .where(eq(capsules.id, capsuleId))
-    .returning()) as [CapsuleRow];
+  // The row is locked while it is checked and written, so a seal or another save cannot slip between.
+  const updated = await db.transaction(async (tx) => {
+    await tx.select({ id: capsules.id }).from(capsules).where(eq(capsules.id, capsuleId)).for('update');
+    const row = await findGuestCapsuleOrThrow(tx as unknown as Database, sessionId, capsuleId);
+    if (row.state !== 'draft') {
+      throw ApiError.guestCapsuleLocked();
+    }
+    if (v2Enabled() && contentDocEnc !== undefined) {
+      assertNewFormat(contentDocEnc, 'content');
+      assertNamesStoredContent(input.baseContentSha256, row.contentDocEnc);
+    }
+
+    const [written] = (await tx
+      .update(capsules)
+      .set({
+        ...(input.title !== undefined ? { title: input.title } : {}),
+        ...(input.cover !== undefined ? { cover: input.cover } : {}),
+        ...(input.teaser !== undefined ? { teaser: input.teaser } : {}),
+        ...(contentDocEnc !== undefined ? { contentDocEnc } : {}),
+        ...(unlockAt !== undefined ? { unlockAt } : {}),
+        updatedAt: new Date(),
+      })
+      .where(eq(capsules.id, capsuleId))
+      .returning()) as [CapsuleRow];
+    return written;
+  });
 
   return toGuestCapsuleResponse(updated);
 }
 
-export async function sealGuestCapsule(db: Database, sessionId: string, capsuleId: string): Promise<GuestCapsuleResponse> {
+export async function sealGuestCapsule(
+  db: Database,
+  sessionId: string,
+  capsuleId: string,
+  baseContentSha256?: string,
+): Promise<GuestCapsuleResponse> {
   const row = await findGuestCapsuleOrThrow(db, sessionId, capsuleId);
   if (row.state !== 'draft') {
     throw ApiError.guestCapsuleLocked();
@@ -139,6 +167,11 @@ export async function sealGuestCapsule(db: Database, sessionId: string, capsuleI
   }
   if (!row.unlockAt) {
     throw ApiError.validationFailed({ unlockAt: 'unlockAt must be set before sealing' });
+  }
+  const newFormat = v2Enabled();
+  if (newFormat) {
+    assertNewFormat(row.contentDocEnc, 'content');
+    assertNamesStoredContent(baseContentSha256, row.contentDocEnc);
   }
 
   const deltaMs = row.unlockAt.getTime() - Date.now();
@@ -150,9 +183,15 @@ export async function sealGuestCapsule(db: Database, sessionId: string, capsuleI
   // `sealCapsule` has always had. Guest media didn't exist when this
   // function was first written, so nothing here ever checked it; without
   // this a guest could seal a capsule with a photo still mid-transfer.
-  const media = await db.select({ status: mediaItems.status }).from(mediaItems).where(eq(mediaItems.capsuleId, capsuleId));
+  const media = await db.select({ status: mediaItems.status, storageKey: mediaItems.storageKey }).from(mediaItems).where(eq(mediaItems.capsuleId, capsuleId));
   if (media.some((m) => m.status !== 'ready')) {
     throw ApiError.uploadIncomplete();
+  }
+  // A guest draft may have been started before the new format was switched on.
+  if (newFormat) {
+    for (const item of media) {
+      if (!item.storageKey || !(await startsInNewFormat(getStorageAdapter(), item.storageKey))) throw contentFormatRejected();
+    }
   }
 
   const now = new Date();
@@ -191,8 +230,15 @@ export async function sealGuestCapsule(db: Database, sessionId: string, capsuleI
       sealedEntitlementSnapshot: snapshot,
       mediaRetentionUntil: retentionUntil,
     })
-    .where(eq(capsules.id, capsuleId))
-    .returning()) as [CapsuleRow];
+    .where(
+      and(
+        eq(capsules.id, capsuleId),
+        eq(capsules.state, 'draft'),
+        newFormat ? eq(capsules.contentDocEnc, row.contentDocEnc) : undefined,
+      ),
+    )
+    .returning()) as [CapsuleRow | undefined];
+  if (!sealed) throw staleWrite();
 
   // Delivers via the standard T-13/T-15 pipeline (01 §4.1b hard rule 5) —
   // no reminders scheduled here since there's no email to remind and no

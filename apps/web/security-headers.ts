@@ -70,7 +70,7 @@ export function securityHeaders(env: Record<string, string | undefined>): { key:
 }
 
 /** Path prefixes whose URLs carry a recipient token or a private ID: never stored by any cache. */
-export const NO_STORE_PATHS = ['/c/*', '/capsule/*', '/collections/*', '/try/capsule/*'];
+export const NO_STORE_PATHS = ['/c/*', '/o/*', '/capsule/*', '/collections/*', '/try/capsule/*'];
 
 /**
  * The static export has no server, so these rules are written to Cloudflare's

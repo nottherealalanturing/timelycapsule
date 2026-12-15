@@ -35,9 +35,13 @@ export const PlaceSealConfigSchema = z.object({
 });
 
 export const PassphraseSealConfigSchema = z.object({
-  hint: z.string().min(1).max(200),
+  /**
+   * Older scheme: both required (the server checks by account). New-format capsules keep neither —
+   * the protected key and hint travel in the link — so both are sent empty.
+   */
+  hint: z.string().max(200),
   /** The capsule key wrapped under Argon2id(passphrase) — produced client-side by @tc/crypto. Never the passphrase itself. */
-  wrappedKeyB64: z.string().min(1),
+  wrappedKeyB64: z.string(),
 });
 
 export const IdentitySealConfigSchema = z.object({}).strict();
@@ -101,9 +105,17 @@ export const PatchCapsuleRequestSchema = z
     // (`state-machine.ts` assertCanPatch) — a sealed capsule's type is as
     // immutable as its contents.
     type: CapsuleTypeSchema,
+    /**
+     * New-format writers only: base64url SHA-256 of the stored letter this write replaces, or null
+     * when none is stored. A write naming another version is refused (`stale_write`).
+     */
+    baseContentSha256: z.string().max(64).nullable(),
   })
   .partial();
 export type PatchCapsuleRequest = z.infer<typeof PatchCapsuleRequestSchema>;
+
+/** Sealing takes no body from older clients; new-format writers name the letter being sealed. */
+export const SealCapsuleRequestSchema = z.object({ baseContentSha256: z.string().max(64).optional() }).default({});
 
 export const ExtendCapsuleRequestSchema = z.object({
   newUnlockAt: z.string().datetime(),

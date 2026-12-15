@@ -4,7 +4,8 @@
       {
         "appIDs": ["J32F43M92R.com.timelycapsule.app"],
         "components": [
-          { "/": "/c/*" }
+          { "/": "/c/*" },
+          { "/": "/o/*" }
         ]
       }
     ]

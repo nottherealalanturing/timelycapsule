@@ -6,8 +6,26 @@ import { capsuleReplies, capsuleRecipients, capsules, users } from '../../db/sch
 import { hashAccessToken } from '../recipients/index.js';
 import { sendReplyReceived } from '../email/index.js';
 import { writeNotification } from '../notifications/index.js';
+import { assertNewFormat, contentFormatRejected, isNewFormatCapsule } from '../protocol/index.js';
 
 type ReplyRow = typeof capsuleReplies.$inferSelect;
+
+/**
+ * A reply to a new-format capsule is in that format and carries the id it was encrypted under.
+ * An older capsule's replies stay in the older format: the writer holds no other key.
+ */
+function checkReplyFormat(capsule: typeof capsules.$inferSelect, bodyEnc: string, messageId: string | undefined): void {
+  if (!isNewFormatCapsule(capsule)) return;
+  assertNewFormat(Buffer.from(bodyEnc, 'base64'), 'reply');
+  if (!messageId) throw contentFormatRejected();
+}
+
+/** The id is the primary key, so the same message sent again is stored once. */
+async function insertReply(db: Database, values: typeof capsuleReplies.$inferInsert): Promise<ReplyRow> {
+  const [row] = await db.insert(capsuleReplies).values(values).onConflictDoNothing({ target: capsuleReplies.id }).returning();
+  if (!row) throw ApiError.idempotencyConflict('This message was already received');
+  return row;
+}
 
 function toReply(row: ReplyRow): Reply {
   return {
@@ -91,14 +109,12 @@ async function findRecipientByToken(db: Database, rawToken: string) {
 }
 
 /** The recipient writes back, holding only their link. */
-export async function writeRecipientReply(db: Database, rawToken: string, bodyEnc: string): Promise<Reply> {
+export async function writeRecipientReply(db: Database, rawToken: string, bodyEnc: string, messageId?: string): Promise<Reply> {
   const { recipient, capsule } = await findRecipientByToken(db, rawToken);
   assertOpened(capsule.state);
+  checkReplyFormat(capsule, bodyEnc, messageId);
 
-  const [row] = await db
-    .insert(capsuleReplies)
-    .values({ capsuleId: capsule.id, recipientId: recipient.id, author: 'recipient', bodyEnc })
-    .returning();
+  const row = await insertReply(db, { id: messageId, capsuleId: capsule.id, recipientId: recipient.id, author: 'recipient', bodyEnc });
 
   try {
     await noticeToSender(db, capsule, recipient);
@@ -107,7 +123,7 @@ export async function writeRecipientReply(db: Database, rawToken: string, bodyEn
     // never look to the writer like a failure to send.
   }
 
-  return toReply(row!);
+  return toReply(row);
 }
 
 /** The correspondence as the recipient sees it — their thread, and only theirs. */
@@ -156,6 +172,7 @@ export async function writeSenderReply(
   capsuleId: string,
   recipientId: string,
   bodyEnc: string,
+  messageId?: string,
 ): Promise<Reply> {
   const [capsule] = await db.select().from(capsules).where(eq(capsules.id, capsuleId)).limit(1);
   if (!capsule) throw ApiError.notFound('Capsule not found');
@@ -167,11 +184,9 @@ export async function writeSenderReply(
     .where(and(eq(capsuleRecipients.id, recipientId), eq(capsuleRecipients.capsuleId, capsuleId)))
     .limit(1);
   if (!recipient) throw ApiError.notFound('No such recipient on this capsule');
+  checkReplyFormat(capsule, bodyEnc, messageId);
 
-  const [row] = await db
-    .insert(capsuleReplies)
-    .values({ capsuleId, recipientId, author: 'sender', bodyEnc })
-    .returning();
+  const row = await insertReply(db, { id: messageId, capsuleId, recipientId, author: 'sender', bodyEnc });
 
-  return toReply(row!);
+  return toReply(row);
 }

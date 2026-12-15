@@ -77,6 +77,10 @@ export class FakeStorageAdapter implements StorageAdapter {
     return this.bytes.get(key) ?? null;
   }
 
+  async readObjectStart(key: string, length: number): Promise<Buffer | null> {
+    return this.bytes.get(key)?.subarray(0, length) ?? null;
+  }
+
   async deleteObject(key: string): Promise<void> {
     this.objects.delete(key);
     this.bytes.delete(key);

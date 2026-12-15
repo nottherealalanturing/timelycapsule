@@ -55,10 +55,11 @@ export type NotificationPrefs = z.infer<typeof NotificationPrefsSchema>;
 export const NotificationPrefsResponseSchema = z.object({ prefs: NotificationPrefsSchema });
 export type NotificationPrefsResponse = z.infer<typeof NotificationPrefsResponseSchema>;
 
-/** Client-constructed recipient magic link, relayed for the server to drop unparsed into an email (T-14 decisions log — the server never holds the capsule key). */
-export const SendAnnounceRequestSchema = z.object({
-  link: z.string().url(),
-});
+/**
+ * Announce and resend-invite take no body. The recipient's link holds the capsule key, so the owner shares it
+ * themselves: it is never sent to the server, and the email is only a notice.
+ */
+export const SendAnnounceRequestSchema = z.object({});
 export type SendAnnounceRequest = z.infer<typeof SendAnnounceRequestSchema>;
 
 /**

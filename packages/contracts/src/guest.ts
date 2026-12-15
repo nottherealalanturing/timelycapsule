@@ -36,6 +36,8 @@ export const PatchGuestCapsuleRequestSchema = z.object({
   /** base64 iv‖ciphertext — server never sees plaintext; byte length is capped as a proxy for the ≤5,000-char limit. */
   contentDocEnc: z.string().max(32_000).nullable().optional(),
   unlockAt: z.string().nullable().optional(),
+  /** See `PatchCapsuleRequestSchema.baseContentSha256`. */
+  baseContentSha256: z.string().max(64).nullable().optional(),
 });
 export type PatchGuestCapsuleRequest = z.infer<typeof PatchGuestCapsuleRequestSchema>;
 
@@ -49,5 +51,9 @@ export const GuestCapsuleResponseSchema = z.object({
   sealedAt: z.string().nullable(),
   /** Present only in the `POST /guest/capsules` response — the raw recipient access token, returned once (T-09 one-time-reveal pattern). Combine with the client-held capsule key to build `/c/:token#k=...`. */
   recipientToken: z.string().optional(),
+  /** The stored ciphertext, for the guest's own device to open. */
+  contentDocEnc: z.string().nullable().optional(),
+  /** Present with `recipientToken`: a new-format link names the recipient. */
+  recipientId: z.string().uuid().optional(),
 });
 export type GuestCapsuleResponse = z.infer<typeof GuestCapsuleResponseSchema>;

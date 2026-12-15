@@ -29,6 +29,11 @@ reconsider.
 | AES-GCM | `aes.ts` | Single-shot (`encryptBytes`/`decryptBytes`) for small payloads, chunked streaming (`encryptStream`/`decryptStream`) for large files. |
 | KDFs | `kdf.ts` | Argon2id (low-entropy secrets: passwords, passphrases) and HKDF-SHA256 (high-entropy secrets: the recovery code). |
 
+## New format (v2)
+
+`src/v2/`, imported as `@tc/crypto/v2`, is the next format. The web app writes it; the mobile app does not yet. Its algorithms,
+byte layouts, assumptions and known limits are in [V2.md](V2.md). Everything below describes the current format.
+
 ## Threat notes
 
 1. **Server compromise / insider access discloses nothing about content.** The server
@@ -107,3 +112,5 @@ reconsider.
 - Third-party audit of this package specifically is called out in
   plan/03-ARCHITECTURE.md §17 as a mitigation for content-disclosure risk, contingent on
   affordability — nothing here should assume that audit has happened yet.
+
+Guests: `newGuestCapsuleKey(capsuleId)` and `restoreGuestCapsuleKey(record, capsuleId)` (see V2.md, Guest keys).

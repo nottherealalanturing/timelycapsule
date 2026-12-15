@@ -7,6 +7,8 @@ import { markFailed, markSent, recordQueued } from './ledger.js';
 import { BounceAlert } from './templates/BounceAlert.js';
 import { CapsuleUnlocked } from './templates/CapsuleUnlocked.js';
 import { ExportReady } from './templates/ExportReady.js';
+import { KeysChangeCode, KeysChanged } from './templates/KeysChanged.js';
+import { EmailChanged } from './templates/EmailChanged.js';
 import { NewDeviceAlert } from './templates/NewDeviceAlert.js';
 import { OpenedNotice } from './templates/OpenedNotice.js';
 import { PasswordReset } from './templates/PasswordReset.js';
@@ -65,6 +67,14 @@ export async function sendVerifyEmailCode(db: Database, to: string, code: string
   });
 }
 
+export async function sendKeyChangeCode(db: Database, to: string, code: string): Promise<void> {
+  await sendTemplated(db, { to, template: 'key-change-code', subject: 'Confirm a key change', node: KeysChangeCode({ code }) });
+}
+
+export async function sendKeysChangedNotice(db: Database, to: string): Promise<void> {
+  await sendTemplated(db, { to, template: 'keys-changed', subject: 'Your encryption keys changed', node: KeysChanged() });
+}
+
 export async function sendPasswordReset(db: Database, to: string, resetUrl: string): Promise<void> {
   await sendTemplated(db, {
     to,
@@ -83,19 +93,23 @@ export async function sendNewDeviceAlert(db: Database, to: string, ip: string | 
   });
 }
 
-export async function sendSomethingWaiting(
-  db: Database,
-  to: string,
-  input: { senderName: string; teaser: string | null; link: string },
-): Promise<void> {
+export async function sendEmailChanged(db: Database, to: string): Promise<void> {
+  await sendTemplated(db, {
+    to,
+    template: 'email-changed',
+    subject: 'Your account email was changed',
+    node: EmailChanged(),
+  });
+}
+
+/** A notice only. The recipient's link holds the capsule key, so the owner sends it: it never reaches the server. */
+export async function sendSomethingWaiting(db: Database, to: string, input: { senderName: string }): Promise<void> {
   await sendTemplatedOrThrow(db, {
     to,
     template: 'something-waiting',
     subject: `${input.senderName} sealed something for you`,
     node: SomethingWaiting(input),
-    // The link carries the capsule key in its #k= fragment. It is rendered into the email and never
-    // written to the ledger (F1 Phase 0). The API/provider still see it until Phase 1 removes it.
-    payload: { senderName: input.senderName, teaser: input.teaser },
+    payload: input,
   });
 }
 

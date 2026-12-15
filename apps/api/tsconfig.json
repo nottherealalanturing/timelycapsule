@@ -8,5 +8,12 @@
     "declarationMap": false,
     "jsx": "react-jsx"
   },
-  "include": ["src"]
+  "include": ["src"],
+  "exclude": [
+    "src/modules/protocol/test-helpers.ts",
+    "src/modules/protocol/permissions.test.ts",
+    "src/modules/protocol/new-format.test.ts",
+    "src/modules/protocol/legacy-guest-pause.test.ts",
+    "src/modules/protocol/keys-lifecycle.test.ts"
+  ]
 }

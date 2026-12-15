@@ -170,18 +170,19 @@ export function Composer({ capsuleId, initialRecipient }: { capsuleId: string; i
     setSealProblem(null);
     announceFailureRef.current = null;
     try {
-      await draft.flush();
-      await capsulesApi.seal(capsuleId);
+      const needsPassphrase = draft.capsule?.seals.some((s) => s.type === 'passphrase');
+      if (needsPassphrase && !draft.linkPassphrase) {
+        setSealProblem({ message: 'Set the passphrase again in Address before sealing. It is never saved, so it is gone after a reload.', retryable: false });
+        return;
+      }
+      await draft.seal();
       track('capsule_sealed', { type: draft.capsule?.type });
       // Only now — right after seal succeeds — does "something is waiting" become true.
-      // The link is built from the capsule key still held in this session's memory; the
-      // server never sees it (T-14 decisions log).
-      // Built before any announce call, which discards the one-time tokens. Browser-only: no request.
-      const shareLinks = draft.buildShareLinks();
-      let needsHandOver = true;
+      // The links are built from the capsule key still held in this session's memory. Browser-only: no
+      // request, and the server never sees them. The owner hands them over, with or without a notice email.
+      const shareLinks = await draft.buildShareLinks();
       if (draft.capsule?.announceOnSeal) {
         const result = await draft.sendAnnounceToAll(capsuleId);
-        needsHandOver = result.failedRecipientIds.length > 0;
         // Sealing succeeded regardless — the capsule *will* deliver on
         // schedule either way (hard rule: delivery never depends on this
         // email). What can genuinely fail here is only the early heads-up,
@@ -191,12 +192,10 @@ export function Composer({ capsuleId, initialRecipient }: { capsuleId: string; i
         }
       }
       setShareItems(
-        needsHandOver
-          ? shareLinks.map((l) => {
-              const r = recipients.find((x) => x.id === l.recipientId);
-              return { ...l, label: r?.displayName || r?.email || 'Recipient' };
-            })
-          : [],
+        shareLinks.map((l) => {
+          const r = recipients.find((x) => x.id === l.recipientId);
+          return { ...l, label: r?.displayName || r?.email || 'Recipient' };
+        }),
       );
       setCeremonyOpen(true);
     } catch (error) {
@@ -221,12 +220,12 @@ export function Composer({ capsuleId, initialRecipient }: { capsuleId: string; i
       // message above — the two are different facts (sealed vs. notified)
       // and collapsing them into one line is exactly what would let this
       // read as "sealing partially failed," which isn't true.
-      show(`We couldn't reach ${who} just now to say something's waiting — they'll still get it when it opens.`, {
+      show(`We couldn't email ${who} just now to say something's waiting — they'll still be told when it opens.`, {
         variant: 'danger',
       });
     }
 
-    // Recipients who were not emailed a link need the owner to hand it over before leaving.
+    // No email carries a link, so every recipient needs the owner to hand it over before leaving.
     if (shareItems.length > 0) {
       setCeremonyOpen(false);
       setShareOpen(true);
@@ -240,6 +239,25 @@ export function Composer({ capsuleId, initialRecipient }: { capsuleId: string; i
     setShareOpen(false);
     setShareItems([]);
     router.push('/home');
+  }
+
+  if (draft.stale) {
+    return (
+      <div className="mx-auto flex max-w-md flex-col items-start gap-4 px-6 py-16">
+        <h2 className="text-lg text-foreground">This isn’t the latest version</h2>
+        <p className="text-[length:var(--text-body-s)] text-secondary">
+          This device has seen a newer version of this letter than the server is offering. Nothing has been changed.
+          That can happen after editing on two devices. If you carry on with the server’s copy, check the letter before
+          you seal it.
+        </p>
+        <Button variant="secondary" onClick={draft.acceptServerVersion}>
+          Use the server’s copy
+        </Button>
+        <Button variant="ghost" onClick={() => router.push('/home')}>
+          Leave it
+        </Button>
+      </div>
+    );
   }
 
   if (draft.loading || !draft.capsule) {

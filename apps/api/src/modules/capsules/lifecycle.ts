@@ -4,6 +4,7 @@ import type { Database } from '../../db/client.js';
 import { audit } from '../../db/audit.js';
 import { ApiError } from '../../lib/errors.js';
 import { auditEvents, capsuleRecipients, capsuleReplies, capsules, entitlements, mediaItems, scheduledActions } from '../../db/schema/index.js';
+import { assertNamesStoredContent, assertNewFormat, isNewFormatAccount, staleWrite } from '../protocol/index.js';
 import { assertWithinActiveCapsuleLimit } from './entitlements.js';
 import { validateSeals } from './seals.js';
 import { getPlanLimits } from './entitlements.js';
@@ -190,9 +191,18 @@ async function hasThirdPartyRecipients(db: Database, capsuleId: string, type: Ca
   return Boolean(row);
 }
 
-export async function sealCapsule(db: Database, ownerId: string, capsuleId: string): Promise<Capsule> {
+export async function sealCapsule(db: Database, ownerId: string, capsuleId: string, baseContentSha256?: string): Promise<Capsule> {
   const row = await findOwnedCapsuleOrThrow(db, ownerId, capsuleId);
   assertCanSeal(row);
+
+  // A new-format capsule is sealed only with its letter and key in that format, and only the
+  // letter the sealing device named: otherwise another device's draft could be sealed instead.
+  const newFormat = await isNewFormatAccount(db, ownerId);
+  if (newFormat) {
+    assertNewFormat(row.contentDocEnc, 'content');
+    assertNewFormat(row.ownerKeyWrap, 'ownerWrap');
+    assertNamesStoredContent(baseContentSha256, row.contentDocEnc);
+  }
 
   if (!row.unlockAt) {
     throw ApiError.validationFailed({ unlockAt: 'unlockAt must be set before sealing' });
@@ -252,8 +262,15 @@ export async function sealCapsule(db: Database, ownerId: string, capsuleId: stri
       // index can never disagree with the promise it indexes.
       mediaRetentionUntil: retentionUntil,
     })
-    .where(eq(capsules.id, capsuleId))
-    .returning()) as [CapsuleRow];
+    .where(
+      and(
+        eq(capsules.id, capsuleId),
+        eq(capsules.state, 'draft'),
+        newFormat ? eq(capsules.contentDocEnc, row.contentDocEnc!) : undefined,
+      ),
+    )
+    .returning()) as [CapsuleRow | undefined];
+  if (!sealed) throw staleWrite();
 
   await db.insert(scheduledActions).values({
     kind: 'capsule_unlock',

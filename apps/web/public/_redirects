@@ -25,6 +25,7 @@
 # shells' own payloads: the ".txt" rule below would rewrite "/c/_.txt" to itself, the edge skips
 # such a rule, and the general rule would then answer with the HTML shell.
 /c/_.txt /c/_.txt 200
+/o/_.txt /o/_.txt 200
 /capsule/_.txt /capsule/_.txt 200
 /collections/_.txt /collections/_.txt 200
 /try/capsule/_.txt /try/capsule/_.txt 200
@@ -55,19 +56,23 @@
 /c/:a/opengraph-image-tvlhpa.png /opengraph-image-y30fs4.png 200
 /c/:token /c/_ 200
 /c/:token/* /c/_/:splat 200
-
-# Capsules: edit before detail.
 /capsule/:a.txt /capsule/_.txt 200
 /capsule/:a/edit /capsule/_/edit 200
 /capsule/:a/edit.txt /capsule/_/edit.txt 200
 /capsule/:a/edit/* /capsule/_/edit/:splat 200
+
+# Capsules: edit before detail.
 /capsule/:id /capsule/_ 200
 /capsule/:id/* /capsule/_/:splat 200
-
-# Collections and guest capsules.
 /collections/:a.txt /collections/_.txt 200
 /collections/:id /collections/_ 200
 /collections/:id/* /collections/_/:splat 200
+/o/:a.txt /o/_.txt 200
+
+# Collections and guest capsules.
+/o/:a/opengraph-image-tvlhpa.png /opengraph-image-y30fs4.png 200
+/o/:token /o/_ 200
+/o/:token/* /o/_/:splat 200
 /try/capsule/:a.txt /try/capsule/_.txt 200
 /try/capsule/:id /try/capsule/_ 200
 /try/capsule/:id/* /try/capsule/_/:splat 200

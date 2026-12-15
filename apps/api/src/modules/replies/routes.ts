@@ -49,7 +49,7 @@ export function repliesRouter(db: Database): Router {
     validate({ params: TokenParamsSchema, body: WriteReplyRequestSchema }),
     async (req, res, next) => {
       try {
-        const reply = await writeRecipientReply(db, req.params.token as string, req.body.bodyEnc);
+        const reply = await writeRecipientReply(db, req.params.token as string, req.body.bodyEnc, req.body.messageId);
         res.status(201).json({ reply });
       } catch (err) {
         next(err);
@@ -131,7 +131,7 @@ export function senderRepliesRouter(db: Database): Router {
     async (req, res, next) => {
       try {
         await assertOwner(req.params.id as string, req.user!.id);
-        const reply = await writeSenderReply(db, req.params.id as string, req.body.recipientId, req.body.bodyEnc);
+        const reply = await writeSenderReply(db, req.params.id as string, req.body.recipientId, req.body.bodyEnc, req.body.messageId);
         res.status(201).json({ reply });
       } catch (err) {
         next(err);

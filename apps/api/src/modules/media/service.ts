@@ -18,6 +18,8 @@ import {
 import { getStorageAdapter } from './get-adapter.js';
 import { releaseCapsuleMedia, type ReleaseResult } from './release.js';
 import { toMediaItem } from './mappers.js';
+import { discardUnlessNewFormat } from './format-check.js';
+import { isNewFormatAccount } from '../protocol/index.js';
 import { mimeToKind } from './mime.js';
 
 type MediaRow = typeof mediaItems.$inferSelect;
@@ -155,6 +157,9 @@ export async function completeMedia(
     throw ApiError.uploadIncomplete('Uploaded object was not found in storage');
   }
 
+  const newFormat = await isNewFormatAccount(db, ownerId);
+  if (newFormat) await discardUnlessNewFormat(db, adapter, mediaId, row.storageKey);
+
   // The authoritative check — audit fix. `assertWithinStorageQuota` above
   // was only ever a pre-upload UX gate against the client's *declared*
   // size; this re-checks against the *real* object size R2 just confirmed,
@@ -168,7 +173,8 @@ export async function completeMedia(
       .set({
         status: 'ready',
         sizeBytes: head.sizeBytes,
-        encMeta: input.encMeta ?? null,
+        // New-format clients keep file details inside the encrypted letter, so free-form input is dropped.
+        encMeta: newFormat ? null : (input.encMeta ?? null),
         durationMs: input.durationMs ?? null,
         width: input.width ?? null,
         height: input.height ?? null,

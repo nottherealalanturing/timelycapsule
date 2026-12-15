@@ -4,7 +4,7 @@ import { pinoHttp } from 'pino-http';
 import pino from 'pino';
 import request from 'supertest';
 import { describe, expect, it } from 'vitest';
-import { LOG_REDACT_OPTIONS } from './logger.js';
+import { LOG_REDACT_OPTIONS, redactRequestForLog, safeErrSerializer } from './logger.js';
 
 /**
  * Runtime proof, not a config-shape assertion — a real request, through the
@@ -76,5 +76,27 @@ describe('request log redaction', () => {
     expect(parsed.req.method).toBe('GET');
     expect(parsed.req.url).toBe('/probe');
     expect(parsed.req.headers['user-agent']).toBe('vitest-probe');
+  });
+});
+
+describe('nothing secret reaches the logs', () => {
+  const secrets = ['TOKENAAA', 'KEYBBB', 'PASSCCC', 'QUERYDDD'];
+
+  it('cuts link paths, key fragments and token queries from a logged request', () => {
+    const logged = redactRequestForLog({
+      method: 'GET',
+      url: '/o/TOKENAAA?guestToken=QUERYDDD&token=QUERYDDD',
+      query: { token: 'QUERYDDD', guestToken: 'QUERYDDD' },
+      params: { token: 'TOKENAAA' },
+      headers: { referer: 'https://x/o/TOKENAAA#p2=PASSCCC' },
+    });
+    const text = JSON.stringify(logged);
+    for (const secret of secrets) expect(text).not.toContain(secret);
+  });
+
+  it('cuts them from another library’s error message and stack', () => {
+    const err = new Error('send failed for https://x/c/TOKENAAA%23k%3DKEYBBB and /o/TOKENAAA#p2=PASSCCC');
+    const text = JSON.stringify(safeErrSerializer(err));
+    for (const secret of secrets) expect(text).not.toContain(secret);
   });
 });

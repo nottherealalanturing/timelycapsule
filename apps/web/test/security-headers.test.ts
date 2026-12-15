@@ -35,7 +35,7 @@ describe('headersFile', () => {
   });
 
   it('forbids storing URLs that carry a recipient token or private ID', () => {
-    expect(NO_STORE_PATHS).toEqual(['/c/*', '/capsule/*', '/collections/*', '/try/capsule/*']);
+    expect(NO_STORE_PATHS).toEqual(['/c/*', '/o/*', '/capsule/*', '/collections/*', '/try/capsule/*']);
     for (const path of NO_STORE_PATHS) expect(block(text, path)).toEqual(['Cache-Control: no-store']);
   });
 

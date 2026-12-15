@@ -30,7 +30,7 @@ Manual equivalent (also printed by `release.sh`): save `.env` as `.env.pre-<tag>
 
 ## Migration rule
 
-Between the migration and `up -d` the **previous** app version keeps serving, and after a rollback it runs against the **new** schema. So every migration must work with the previous release: add first, remove in a later release. (Verified: v2026.11.3 ran healthy against the schema migrated by v2026.12.2.)
+Between the migration and `up -d` the **previous** app version keeps serving, and after a rollback it runs against the **new** schema. So every migration must work with the previous release: add first, remove in a later release. (Verified: v2026.11.3 ran healthy against the schema migrated by v2026.12.2.) **Migration 0016 is a deliberate partial exception: read `ZERO-ACCESS-ROLLBACK.md` before rolling back a release that includes it.**
 
 ## Exit codes and what to do
 

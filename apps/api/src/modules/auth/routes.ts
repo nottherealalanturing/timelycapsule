@@ -18,6 +18,7 @@ import { Router, type Request } from 'express';
 import { z } from 'zod';
 import type { Database } from '../../db/client.js';
 import { rateLimit } from '../../middleware/rate-limit.js';
+import { isCurrentClient, requireCreationOpen } from '../protocol/index.js';
 import { validate } from '../../middleware/validate.js';
 import { requireAuth } from './middleware.js';
 import { listActiveSessions, revokeSession, type DeviceMeta } from './sessions.js';
@@ -40,11 +41,12 @@ export function authRouter(db: Database): Router {
 
   router.post(
     '/auth/signup',
+    requireCreationOpen,
     rateLimit({ windowMs: 60 * 60 * 1000, max: 10 }),
     validate({ body: SignupRequestSchema }),
     async (req, res, next) => {
       try {
-        const result = await service.signup(db, req.body, deviceMeta(req));
+        const result = await service.signup(db, req.body, deviceMeta(req), isCurrentClient(req));
         res.status(201).json(result);
       } catch (err) {
         next(err);
@@ -58,7 +60,7 @@ export function authRouter(db: Database): Router {
     validate({ body: LoginRequestSchema }),
     async (req, res, next) => {
       try {
-        const result = await service.login(db, req.body, deviceMeta(req));
+        const result = await service.login(db, req.body, deviceMeta(req), isCurrentClient(req));
         res.status(200).json(result);
       } catch (err) {
         next(err);
@@ -72,7 +74,15 @@ export function authRouter(db: Database): Router {
     validate({ body: GoogleOAuthRequestSchema }),
     async (req, res, next) => {
       try {
-        const { created, user, tokens } = await service.googleOAuth(db, req.body.idToken, deviceMeta(req), undefined, req.body.guestToken);
+        const { created, user, tokens } = await service.googleOAuth(
+          db,
+          req.body.idToken,
+          deviceMeta(req),
+          undefined,
+          req.body.guestToken,
+          0,
+          isCurrentClient(req),
+        );
         res.status(created ? 201 : 200).json({ user, tokens });
       } catch (err) {
         next(err);
@@ -161,7 +171,7 @@ export function authRouter(db: Database): Router {
     validate({ body: ResetPasswordRequestSchema }),
     async (req, res, next) => {
       try {
-        await service.resetPassword(db, req.body.token, req.body.newPassword, req.body.masterKeyWrap);
+        await service.resetPassword(db, req.body.token, req.body.newPassword, req.body.masterKeyWrap, isCurrentClient(req));
         res.status(200).json({});
       } catch (err) {
         next(err);
@@ -184,7 +194,7 @@ export function authRouter(db: Database): Router {
     validate({ body: RecoveryKeyRequestSchema }),
     async (req, res, next) => {
       try {
-        const recoveryKeyWrap = await service.getRecoveryKeyForResetToken(db, req.body.token);
+        const recoveryKeyWrap = await service.getRecoveryKeyForResetToken(db, req.body.token, isCurrentClient(req));
         res.status(200).json({ recoveryKeyWrap });
       } catch (err) {
         next(err);
@@ -267,6 +277,7 @@ export function authRouter(db: Database): Router {
   router.post(
     '/auth/password/set-initial',
     requireAuth(),
+    requireCreationOpen,
     rateLimit({ windowMs: 15 * 60 * 1000, max: 10, keyFn: (r) => r.user?.id ?? (r.ip ?? 'unknown') }),
     validate({ body: SetInitialPasswordRequestSchema }),
     async (req, res, next) => {
@@ -300,7 +311,7 @@ export function authRouter(db: Database): Router {
     validate({ body: ConfirmEmailChangeRequestSchema }),
     async (req, res, next) => {
       try {
-        const user = await service.confirmEmailChange(db, req.user!.id, req.body.code);
+        const user = await service.confirmEmailChange(db, req.user!.id, req.user!.sessionId, req.body.code);
         res.status(200).json({ user });
       } catch (err) {
         next(err);

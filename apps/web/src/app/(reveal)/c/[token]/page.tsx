@@ -8,5 +8,5 @@ export function generateStaticParams() {
 }
 
 export default function Page() {
-  return <Screen />;
+  return <Screen base="/c" />;
 }

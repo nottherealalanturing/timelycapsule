@@ -35,6 +35,7 @@ const isDynamic = (r: Rule) => /[:*]/.test(r.from);
 const FILES = new Set([
   '404.html', 'index.html', 'collections.html', 'pricing.html', 'settings.html', 'try.html', 'opengraph-image-y30fs4.png',
   'c/_.html', 'c/_.txt', 'c/_/__next._full.txt', 'c/_/__next._tree.txt', 'c/_/__next.!KHJldmVhbCk.c.$d$token.__PAGE__.txt',
+  'o/_.html', 'o/_.txt', 'o/_/__next._full.txt', 'o/_/__next._tree.txt', 'o/_/__next.!KHJldmVhbCk.o.$d$token.__PAGE__.txt',
   'capsule/_.html', 'capsule/_.txt', 'capsule/_/__next._full.txt', 'capsule/_/__next._tree.txt',
   'capsule/_/__next.!KGFwcCk.capsule.$d$id.__PAGE__.txt', 'capsule/_/edit.html', 'capsule/_/edit.txt',
   'capsule/_/edit/__next._full.txt', 'capsule/_/edit/__next._tree.txt', 'capsule/_/edit/__next.capsule.$d$id.edit.__PAGE__.txt',

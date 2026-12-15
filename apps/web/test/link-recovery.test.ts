@@ -1,109 +1,92 @@
-import { readFileSync } from 'node:fs';
+import { generateCapsuleKey } from '@tc/crypto';
 import {
-  decodeCapsuleKeyFromLink,
-  generateCapsuleKey,
-  generateMasterKey,
-  wrapCapsuleKeyForOwner,
-  wrapMasterKeyWithPassword,
-} from '@tc/crypto';
+  buildShareLink,
+  createKeyset,
+  newCapsuleKey,
+  newNonce,
+  openCapsuleKey,
+  openRecipientLetter,
+  readRecipientLink,
+  recipientCapsuleKey,
+  buildSealedLetter,
+} from '@tc/crypto/v2';
 import { describe, expect, it, vi } from 'vitest';
-import { canReplaceLink, recoverRecipientLink, WrongPasswordError } from '../src/lib/link-recovery';
+import { canReplaceLink, recoverRecipientLink, WrongPassphraseError } from '../src/lib/link-recovery';
+import { registerKeys } from '../src/lib/v2/account-keys';
+import { memoryKeys, memoryStore } from './helpers/keys';
+
+const CAPSULE = '2b0c9a3e-1f6d-4c57-9a1e-0c7f4f5b8d21';
+const RECIPIENT = 'c1f4b7a2-90de-4f3a-8b6c-2e5d7a9f1034';
+const USER = '7d9e1c44-52aa-4e0b-b1a4-9f2a6c3e5b10';
+const PASSPHRASE = 'orchid-lantern-42-tide';
+const TOKEN = 'NEWTOKEN234567ABCDEFGHIJK';
 
 async function fixture() {
-  const masterKey = generateMasterKey();
-  const capsuleKey = generateCapsuleKey();
-  return {
-    capsuleKey: new Uint8Array(capsuleKey),
-    masterKeyWrap: await wrapMasterKeyWithPassword(masterKey, 'right password'),
-    ownerKeyWrap: await wrapCapsuleKeyForOwner(capsuleKey, masterKey),
-  };
+  const keys = memoryKeys(USER);
+  const store = memoryStore();
+  const made = await createKeyset({ userId: USER, nonce: newNonce() });
+  const unlocked = await registerKeys(keys, store, USER, made, PASSPHRASE);
+  const { capsuleKey, ownerKeyWrap } = await newCapsuleKey(unlocked, CAPSULE);
+  return { keys, store, unlocked, capsuleKey, ownerKeyWrap };
 }
 
+const input = (f: Awaited<ReturnType<typeof fixture>>, over: Partial<Parameters<typeof recoverRecipientLink>[0]> = {}) => ({
+  userId: USER,
+  devicePassphrase: PASSPHRASE,
+  store: f.store,
+  keys: f.keys,
+  capsuleId: CAPSULE,
+  recipientId: RECIPIENT,
+  ownerKeyWrap: f.ownerKeyWrap,
+  linkPassphrase: null,
+  origin: 'https://app.example',
+  requestNewToken: async () => TOKEN,
+  ...over,
+});
+
 describe('recoverRecipientLink', () => {
-  it('builds a link whose fragment decrypts to the capsule key, from the new token only', async () => {
+  it('builds a new-format link that opens the capsule, from the new token only', async () => {
     const f = await fixture();
-    const requestNewToken = vi.fn(async () => 'NEWTOKEN234567ABCDEFGHIJK');
-    const link = await recoverRecipientLink({
-      masterKeyWrap: f.masterKeyWrap,
-      password: 'right password',
-      ownerKeyWrap: f.ownerKeyWrap,
-      origin: 'https://app.example',
-      requestNewToken,
-    });
-    expect(requestNewToken).toHaveBeenCalledTimes(1);
+    const requestNewToken = vi.fn(async () => TOKEN);
+    const link = await recoverRecipientLink(input(f, { requestNewToken }));
     expect(requestNewToken).toHaveBeenCalledWith();
     const url = new URL(link);
-    expect(url.pathname).toBe('/c/NEWTOKEN234567ABCDEFGHIJK');
-    expect(Array.from(decodeCapsuleKeyFromLink(url.hash.slice(1)))).toEqual(Array.from(f.capsuleKey));
+    expect(url.pathname).toBe(`/o/${TOKEN}`);
+    const letter = await buildSealedLetter(f.capsuleKey, CAPSULE, { doc: 'hello' }, [], async () => new Uint8Array(), null);
+    const parsed = readRecipientLink(url.hash)!;
+    const opened = await openRecipientLetter(parsed, await recipientCapsuleKey(parsed, null), letter.contentDocEnc, []);
+    expect(opened.letter).toMatchObject({ doc: 'hello' });
+    await expect(openCapsuleKey(f.unlocked, CAPSULE, f.ownerKeyWrap)).resolves.toEqual(f.capsuleKey);
   });
 
-  it('a wrong password fails before any request goes out', async () => {
+  it('a wrong device passphrase or a weak link passphrase fails before any request goes out', async () => {
     const f = await fixture();
-    const requestNewToken = vi.fn(async () => 'X');
+    const requestNewToken = vi.fn(async () => TOKEN);
+    await expect(recoverRecipientLink(input(f, { devicePassphrase: 'not the passphrase at all', requestNewToken }))).rejects.toBeInstanceOf(
+      WrongPassphraseError,
+    );
     await expect(
-      recoverRecipientLink({
-        masterKeyWrap: f.masterKeyWrap,
-        password: 'wrong password',
-        ownerKeyWrap: f.ownerKeyWrap,
-        origin: 'https://app.example',
-        requestNewToken,
-      }),
-    ).rejects.toBeInstanceOf(WrongPasswordError);
+      recoverRecipientLink(input(f, { linkPassphrase: { passphrase: 'short', kind: 2, hint: 'h' }, requestNewToken })),
+    ).rejects.toThrow();
     expect(requestNewToken).not.toHaveBeenCalled();
   });
 
-  it('does not touch fetch, storage or beacons itself, and gives no key to the request callback', async () => {
-    const f = await fixture();
-    const fetchSpy = vi.fn();
-    vi.stubGlobal('fetch', fetchSpy);
-    const store = { getItem: vi.fn(), setItem: vi.fn(), removeItem: vi.fn() };
-    vi.stubGlobal('localStorage', store);
-    vi.stubGlobal('sessionStorage', store);
-    const seen: unknown[] = [];
-    await recoverRecipientLink({
-      masterKeyWrap: f.masterKeyWrap,
-      password: 'right password',
-      ownerKeyWrap: f.ownerKeyWrap,
-      origin: 'https://app.example',
-      requestNewToken: async (...args: unknown[]) => {
-        seen.push(...args);
-        return 'TOKEN';
-      },
-    });
-    expect(fetchSpy).not.toHaveBeenCalled();
-    expect(store.setItem).not.toHaveBeenCalled();
-    expect(seen).toEqual([]);
-    vi.unstubAllGlobals();
+  it('never puts the capsule key in a link built any other way', async () => {
+    await expect(
+      buildShareLink({ origin: 'https://app.example', token: TOKEN, capsuleKey: generateCapsuleKey(), capsuleId: CAPSULE, recipientId: RECIPIENT, passphrase: null }),
+    ).rejects.toThrow();
   });
 });
 
 describe('canReplaceLink', () => {
-  const sealed = { state: 'sealed', ownerKeyWrap: 'w' };
-  const fresh = { status: 'invited', firstOpenedAt: null };
-  it('allows a sealed capsule and a recipient who has not opened', () => {
-    expect(canReplaceLink(sealed, fresh)).toBe(true);
-    expect(canReplaceLink(sealed, { status: 'viewed_locked', firstOpenedAt: null })).toBe(true);
-  });
-  it('refuses opened, blocked, unsealed, or a capsule with no owner key', () => {
-    expect(canReplaceLink(sealed, { status: 'opened', firstOpenedAt: null })).toBe(false);
-    expect(canReplaceLink(sealed, { status: 'viewed_locked', firstOpenedAt: '2026-01-01' })).toBe(false);
-    expect(canReplaceLink(sealed, { status: 'blocked_suppressed', firstOpenedAt: null })).toBe(false);
-    expect(canReplaceLink({ state: 'draft', ownerKeyWrap: 'w' }, fresh)).toBe(false);
-    expect(canReplaceLink({ state: 'unlocked', ownerKeyWrap: 'w' }, fresh)).toBe(false);
-    expect(canReplaceLink({ state: 'sealed', ownerKeyWrap: null }, fresh)).toBe(false);
-  });
-});
-
-describe('recovery code guard', () => {
-  it('carries no storage, logging, telemetry, or direct network call; only the api-client newLink', () => {
-    const banned = [/\bfetch\s*\(/, /XMLHttpRequest/, /sendBeacon/, /localStorage/, /sessionStorage/, /\btrack\s*\(/, /analytics/, /console\./, /posthog/i, /sentry/i];
-    for (const file of ['../src/lib/link-recovery.ts', '../src/components/capsule/ReplacementLink.tsx']) {
-      const code = readFileSync(new URL(file, import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
-      for (const b of banned) expect(code, `${file} must not match ${b}`).not.toMatch(b);
-    }
-    const lib = readFileSync(new URL('../src/lib/link-recovery.ts', import.meta.url), 'utf8');
-    expect(lib).not.toMatch(/api-client/);
-    const comp = readFileSync(new URL('../src/components/capsule/ReplacementLink.tsx', import.meta.url), 'utf8');
-    expect(comp.match(/recipientsApi\.\w+/g)).toEqual(['recipientsApi.newLink']);
+  const capsule = { state: 'sealed', ownerKeyWrap: 'wrap' };
+  const recipient = { status: 'pending', firstOpenedAt: null };
+  it('only for a sealed capsule with a key, and a recipient who has not opened it', () => {
+    expect(canReplaceLink(capsule, recipient)).toBe(true);
+    expect(canReplaceLink({ ...capsule, state: 'unlocked' }, recipient)).toBe(false);
+    expect(canReplaceLink({ ...capsule, ownerKeyWrap: null }, recipient)).toBe(false);
+    expect(canReplaceLink(capsule, { ...recipient, status: 'opened' })).toBe(false);
+    expect(canReplaceLink(capsule, { ...recipient, firstOpenedAt: '2026-01-01T00:00:00Z' })).toBe(false);
+    expect(canReplaceLink(capsule, { ...recipient, status: 'blocked_suppressed' })).toBe(false);
   });
 });

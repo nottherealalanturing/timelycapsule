@@ -11,8 +11,11 @@ const GUEST_CAPSULE_KEY = 'tc-guest-capsule';
 export interface GuestCapsuleCache {
   capsuleId: string;
   recipientToken: string;
-  /** base64url-encoded raw AES key, generated client-side at creation (@tc/crypto's generateCapsuleKey). */
-  capsuleKeyB64: string;
+  /** New-format capsules: what `newGuestCapsuleKey` returned, and the recipient the link names. */
+  keyRecord?: string;
+  recipientId?: string;
+  /** Capsules made by an older version of the app: the base64url capsule key. Read only. */
+  capsuleKeyB64?: string;
 }
 
 export function getGuestToken(): string | null {

@@ -41,11 +41,11 @@ export const HELP_ARTICLES: HelpArticle[] = [
     title: 'Receiving a capsule',
     summary: 'What the link is, what you need, and what happens on the day it opens.',
     body: [
-      'Someone sealed a capsule for you. What you received is a link — usually by email — and the link is everything you need. No account, no app, no download. It works in an ordinary browser, including on old phones.',
+      'Someone sealed a capsule for you. What you received is a link from the person who sealed it, and the link is everything you need. No account, no app, no download. It works in an ordinary browser, including on old phones.',
       'Before the date, the link shows the wait: who sealed it, when it opens, and how far away that is. You can ask to be told when it opens, or add the date to your calendar.',
       'On the date, the same link opens the capsule. You read the letter in your browser; photographs and recordings open alongside it. You can download a copy of everything — it is yours to keep, independent of us.',
       'Some capsules carry conditions: a place to be, a passphrase the sender shared with you, or a confirmation that you are you (a code sent to your email). The page walks you through whichever applies.',
-      'Keep the link. It is the key, in a literal sense — part of the decryption key travels inside it and never touches our servers. If you lose it, ask the sender to resend it.',
+      'Keep the link. It is the key, in a literal sense — part of the decryption key travels inside it and never touches our servers. If you lose it, ask the sender to send it again.',
     ],
   },
   {

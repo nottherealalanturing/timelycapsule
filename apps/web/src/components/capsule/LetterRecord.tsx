@@ -1,19 +1,20 @@
 'use client';
 
 import type { Capsule } from '@tc/contracts';
-import { decryptBytes, unwrapCapsuleKeyForOwner } from '@tc/crypto';
+import { openCapsuleKey, openOwnerLetter, StaleDraftError } from '@tc/crypto/v2';
 import { Button, Record } from '@tc/ui-web';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import { capsulesApi, mediaApi } from '../../lib/api-client';
-import { decryptEnclosure } from '../../lib/enclosure-media';
-import { sealReply } from '../../lib/reply-crypto';
+import { openEnclosure } from '../../lib/enclosure-media';
+import { encryptReply, type ReplyThread } from '../../lib/reply-crypto';
+import { readFiles, withFileInfo } from '../../lib/v2/letter';
+import { loadPin, savePin } from '../../lib/v2/pins';
 import { Correspondence } from '../reply/Correspondence';
 import { EnclosureViewer } from '../enclosure/EnclosureViewer';
-import { decodeIvCiphertext } from '../../lib/capsule-crypto';
 import { envelopeText } from '../../lib/letter-envelope';
-import { useMasterKey } from '../../lib/master-key-context';
-import { MasterKeyGate } from '../MasterKeyGate';
+import { useKeys } from '../../lib/keys-context';
+import { KeyGate } from '../KeyGate';
 
 /**
  * Reads both the V2 letter envelope and the bare document older capsules
@@ -44,7 +45,7 @@ const renderDoc = envelopeText;
  *   - **Open** — the letter, and whatever travels with it.
  */
 export function LetterRecord({ capsule }: { capsule: Capsule }) {
-  const { masterKey } = useMasterKey();
+  const { keys } = useKeys();
   const [unlocking, setUnlocking] = useState(false);
 
   // `07 §V.6` — a capsule to yourself keeps its own secret until it opens.
@@ -82,12 +83,12 @@ export function LetterRecord({ capsule }: { capsule: Capsule }) {
     );
   }
 
-  if (!masterKey && !unlocking) {
+  if (!keys && !unlocking) {
     return (
       <RecordBed>
         <Record as="article" className="flex flex-col items-start gap-4">
           <p className="text-[var(--color-text-secondary)]">
-            Closed. Your password unwraps the key that opens this — we never hold it, so it is asked for again
+            Closed. The key that opens this stays on your device and we never hold it, so it is asked for again
             after every refresh.
           </p>
           <Button variant="secondary" size="sm" onClick={() => setUnlocking(true)}>
@@ -99,9 +100,9 @@ export function LetterRecord({ capsule }: { capsule: Capsule }) {
   }
 
   return (
-    <MasterKeyGate>
+    <KeyGate>
       <OpenLetter capsule={capsule} />
-    </MasterKeyGate>
+    </KeyGate>
   );
 }
 
@@ -115,31 +116,12 @@ function RecordBed({ children }: { children: React.ReactNode }) {
 }
 
 function OpenLetter({ capsule }: { capsule: Capsule }) {
-  const { masterKey } = useMasterKey();
+  const { keys } = useKeys();
   const queryClient = useQueryClient();
 
-  const { data: media = [] } = useQuery({
+  const { data: served } = useQuery({
     queryKey: ['media', capsule.id],
     queryFn: async () => (await mediaApi.list(capsule.id)).data,
-  });
-
-  /*
-   * The capsule key, unwrapped once and held for the render.
-   *
-   * Both the enclosures and the replies need it, and it was previously
-   * unwrapped inside each enclosure's `load` — fine for a click, wasteful for
-   * a conversation, which needs it to decrypt every entry. It is derived from
-   * the master key already in memory and never persisted; when the master key
-   * goes, so does this.
-   */
-  const { data: capsuleKey } = useQuery({
-    queryKey: ['capsule-key', capsule.id],
-    queryFn: async () => {
-      if (!capsule.ownerKeyWrap || !masterKey) return null;
-      return unwrapCapsuleKeyForOwner(capsule.ownerKeyWrap, masterKey);
-    },
-    enabled: Boolean(masterKey && capsule.ownerKeyWrap),
-    gcTime: 0,
   });
 
   const { data: threads = [] } = useQuery({
@@ -147,23 +129,42 @@ function OpenLetter({ capsule }: { capsule: Capsule }) {
     queryFn: async () => (await capsulesApi.replies(capsule.id)).data,
   });
 
-  async function sendReply(recipientId: string, text: string) {
-    if (!capsuleKey) throw new Error('Capsule is locked');
-    await capsulesApi.reply(capsule.id, recipientId, await sealReply(capsuleKey, text));
-    await queryClient.invalidateQueries({ queryKey: ['replies', capsule.id] });
+  // The capsule key and the opened letter, held for this render only and dropped with the keys.
+  const { data: view, isLoading, error } = useQuery({
+    queryKey: ['capsule-contents', capsule.id, capsule.contentDocEnc, served?.map((m) => `${m.id}:${m.status}`)],
+    queryFn: async () => {
+      if (!capsule.ownerKeyWrap || !keys || !served) return null;
+      const capsuleKey = await openCapsuleKey(keys, capsule.id, capsule.ownerKeyWrap);
+      const opened = await openOwnerLetter(
+        keys,
+        capsule.id,
+        { state: capsule.state, ownerKeyWrap: capsule.ownerKeyWrap, contentDocEnc: capsule.contentDocEnc },
+        served.filter((m) => m.status === 'ready' || m.status === 'released').map((m) => ({ id: m.id, released: m.status === 'released' })),
+        keys.kind === 'v2' ? loadPin(capsule.id) : null,
+      );
+      if (opened.pin) savePin(opened.pin);
+      return { capsuleKey, opened };
+    },
+    enabled: Boolean(keys && served),
+    gcTime: 0,
+    retry: false,
+  });
+  const letter = view ? renderDoc(view.opened.letter) : null;
+  const media = (served ?? []).map((item) => withFileInfo(item, readFiles(view?.opened.letter)));
+
+  function threadFor(recipientId: string): ReplyThread | null {
+    if (!view || !keys) return null;
+    return keys.kind === 'legacy'
+      ? { older: true, capsuleKey: view.capsuleKey }
+      : { older: false, capsuleKey: view.capsuleKey, capsuleId: capsule.id, recipientId };
   }
 
-  const { data: letter, isLoading } = useQuery({
-    queryKey: ['capsule-contents', capsule.id],
-    queryFn: async () => {
-      if (!capsule.contentDocEnc || !capsule.ownerKeyWrap || !masterKey) return null;
-      const capsuleKey = await unwrapCapsuleKeyForOwner(capsule.ownerKeyWrap, masterKey);
-      const { iv, ciphertext } = decodeIvCiphertext(capsule.contentDocEnc);
-      const plaintext = await decryptBytes(capsuleKey, iv, ciphertext);
-      return renderDoc(JSON.parse(new TextDecoder().decode(plaintext)));
-    },
-    enabled: Boolean(masterKey),
-  });
+  async function sendReply(recipientId: string, text: string) {
+    const thread = threadFor(recipientId);
+    if (!thread) throw new Error('Capsule is locked');
+    await capsulesApi.reply(capsule.id, recipientId, await encryptReply(thread, 'owner', text));
+    await queryClient.invalidateQueries({ queryKey: ['replies', capsule.id] });
+  }
 
   const paragraphs = (letter ?? '').split('\n').filter((line) => line.trim().length > 0);
 
@@ -174,6 +175,12 @@ function OpenLetter({ capsule }: { capsule: Capsule }) {
           // No shimmer, no spinner (`07 §XVI`) — a held line that states what
           // is happening once, in the register it is happening on.
           <p className="text-[var(--color-text-secondary)]">Opening.</p>
+        ) : error ? (
+          <p role="alert" className="text-[var(--color-danger)]">
+            {error instanceof StaleDraftError
+              ? 'This device has seen a newer version of this letter than the server is offering. It is not shown as yours.'
+              : 'This could not be opened with your keys, or what is stored is not what was sealed.'}
+          </p>
         ) : paragraphs.length > 0 ? (
           <div className="flex flex-col gap-4">
             {paragraphs.map((line, i) => (
@@ -183,6 +190,14 @@ function OpenLetter({ capsule }: { capsule: Capsule }) {
         ) : (
           <p className="text-[var(--color-text-secondary)]">Nothing was written.</p>
         )}
+
+        {view && view.opened.problems.length > 0 ? (
+          <div role="alert" className="text-[length:var(--text-body-s)] text-[var(--color-danger)]">
+            {view.opened.problems.map((problem) => (
+              <p key={problem}>{problem}</p>
+            ))}
+          </div>
+        ) : null}
 
         {media.length > 0 ? (
           <div className="flex flex-col gap-3 border-t border-[var(--color-rule)] pt-5">
@@ -204,10 +219,9 @@ function OpenLetter({ capsule }: { capsule: Capsule }) {
                 enclosure={{ ...item, released: item.status === 'released', releasedAt: item.releasedAt }}
                 allowDownload={capsule.allowDownload}
                 load={async () => {
-                  if (!masterKey || !capsule.ownerKeyWrap) throw new Error('Capsule is locked');
-                  const capsuleKey = await unwrapCapsuleKeyForOwner(capsule.ownerKeyWrap, masterKey);
+                  if (!view) throw new Error('Capsule is locked');
                   const { url } = await mediaApi.view(item.id);
-                  return decryptEnclosure(url, capsuleKey);
+                  return openEnclosure(url, view.opened, item.id);
                 }}
               />
             ))}
@@ -228,13 +242,14 @@ function OpenLetter({ capsule }: { capsule: Capsule }) {
           <Correspondence
             key={thread.recipientId}
             replies={thread.replies}
-            capsuleKey={capsuleKey ?? null}
+            thread={threadFor(thread.recipientId)}
             theirName={thread.recipientLabel ?? 'Them'}
             viewerIs="sender"
             // Writing back is possible only once the capsule has opened —
             // before that the recipient has not read the letter, so there is
             // nothing yet to be answering.
-            onSend={capsule.state === 'unlocked' && capsuleKey ? (text) => sendReply(thread.recipientId, text) : undefined}
+            // An older capsule has no sender replies: only the recipient can still write, through their link.
+            onSend={capsule.state === 'unlocked' && view && keys?.kind === 'v2' ? (text) => sendReply(thread.recipientId, text) : undefined}
           />
         ))}
       </Record>

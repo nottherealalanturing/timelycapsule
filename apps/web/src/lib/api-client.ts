@@ -78,7 +78,6 @@ import {
   ResetPasswordRequestSchema,
   RevealResponseSchema,
   SearchResponseSchema,
-  SendAnnounceRequestSchema,
   SessionsResponseSchema,
   SetContactGroupMemberRequestSchema,
   SetInitialPasswordRequestSchema,
@@ -134,10 +133,11 @@ import {
   type VerifyEmailRequest,
 } from '@tc/contracts';
 import { z } from 'zod';
+import { ClaimGuestResponseSchema, KeyNonceResponseSchema, KeysetResponseSchema, PendingKeysetResponseSchema, PROTOCOL_HEADER, PROTOCOL_VERSION, CommitKeyChangeResponseSchema, type ClaimGuestRequest, type KeysetUploadWire } from '@tc/contracts';
+import { API_URL } from './api-url';
 import { refreshSession } from './session-refresh';
+import type { KeysApi } from './v2/account-keys';
 import { getTokens } from './token-store';
-
-const API_URL = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:4001/v1';
 
 export class ApiClientError extends Error {
   constructor(
@@ -164,7 +164,7 @@ interface RequestOptions {
 
 async function request<T>(path: string, schema: z.ZodType<T>, options: RequestOptions = {}): Promise<T> {
   const { method = 'GET', body, auth = false, bearer, _retried = false } = options;
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  const headers: Record<string, string> = { 'Content-Type': 'application/json', [PROTOCOL_HEADER]: PROTOCOL_VERSION };
 
   if (auth) {
     const tokens = getTokens();
@@ -315,7 +315,9 @@ export const capsulesApi = {
       body: SetOwnerKeyWrapRequestSchema.parse({ ownerKeyWrap }),
     }),
 
-  seal: (id: string) => request(`/capsules/${id}/seal`, CapsuleResponseSchema, { method: 'POST', auth: true, body: {} }),
+  /** `baseContentSha256` names the letter being sealed, so another device's draft cannot be sealed instead. */
+  seal: (id: string, baseContentSha256: string) =>
+    request(`/capsules/${id}/seal`, CapsuleResponseSchema, { method: 'POST', auth: true, body: { baseContentSha256 } }),
 
   duplicate: (id: string) =>
     request(`/capsules/${id}/duplicate`, CapsuleResponseSchema, { method: 'POST', auth: true, body: {} }),
@@ -342,11 +344,11 @@ export const capsulesApi = {
 
   replies: (id: string) => request(`/capsules/${id}/replies`, ReplyThreadListResponseSchema, { auth: true }),
 
-  reply: (id: string, recipientId: string, bodyEnc: string) =>
+  reply: (id: string, recipientId: string, message: { messageId: string; bodyEnc: string }) =>
     request(`/capsules/${id}/replies`, z.object({ reply: ReplySchema }), {
       method: 'POST',
       auth: true,
-      body: SenderWriteReplyRequestSchema.parse({ recipientId, bodyEnc }),
+      body: SenderWriteReplyRequestSchema.parse({ recipientId, ...message }),
     }),
 
   purge: (id: string) => request(`/capsules/${id}/purge`, z.void(), { method: 'POST', auth: true, body: {} }),
@@ -373,15 +375,13 @@ export const recipientsApi = {
     request(`/capsules/${capsuleId}/recipients/${recipientId}`, z.void(), { method: 'DELETE', auth: true }),
 
   /**
-   * The server never holds the capsule key that goes in `link`'s `#k=`
-   * fragment (T-14 decisions log) — this client-constructed link is
-   * relayed through unparsed, dropped straight into the announce email.
+   * Asks the server to email a notice that something is waiting. No body: the recipient's link holds the
+   * capsule key, so it never leaves this browser except by the owner's own hand.
    */
-  announce: (capsuleId: string, recipientId: string, link: string) =>
+  announce: (capsuleId: string, recipientId: string) =>
     request(`/capsules/${capsuleId}/recipients/${recipientId}/announce`, z.object({}), {
       method: 'POST',
       auth: true,
-      body: SendAnnounceRequestSchema.parse({ link }),
     }),
 
   /**
@@ -394,11 +394,10 @@ export const recipientsApi = {
       auth: true,
     }),
 
-  resendInvite: (capsuleId: string, recipientId: string, link: string) =>
+  resendInvite: (capsuleId: string, recipientId: string) =>
     request(`/capsules/${capsuleId}/recipients/${recipientId}/resend-invite`, z.object({}), {
       method: 'POST',
       auth: true,
-      body: SendAnnounceRequestSchema.parse({ link }),
     }),
 };
 
@@ -481,10 +480,10 @@ export const revealApi = {
 
   listReplies: (token: string) => request(`/r/${token}/replies`, ReplyListResponseSchema),
 
-  reply: (token: string, bodyEnc: string) =>
+  reply: (token: string, message: { messageId: string; bodyEnc: string }) =>
     request(`/r/${token}/replies`, z.object({ reply: ReplySchema }), {
       method: 'POST',
-      body: WriteReplyRequestSchema.parse({ bodyEnc }),
+      body: WriteReplyRequestSchema.parse(message),
     }),
 
   report: (token: string, input: ReportRequest) =>
@@ -513,8 +512,16 @@ export const guestApi = {
       body: PatchGuestCapsuleRequestSchema.parse(input),
     }),
 
-  sealCapsule: (guestToken: string, capsuleId: string) =>
-    request(`/guest/capsules/${capsuleId}/seal`, GuestCapsuleResponseSchema, { method: 'POST', bearer: guestToken, body: {} }),
+  sealCapsule: (guestToken: string, capsuleId: string, baseContentSha256: string) =>
+    request(`/guest/capsules/${capsuleId}/seal`, GuestCapsuleResponseSchema, {
+      method: 'POST',
+      bearer: guestToken,
+      body: { baseContentSha256 },
+    }),
+
+  /** Signed in with new-format keys: ownership and the owner's key wraps move together. */
+  claim: (input: ClaimGuestRequest) =>
+    request('/guest/claim', ClaimGuestResponseSchema, { method: 'POST', auth: true, body: input }),
 
   replies: (guestToken: string, capsuleId: string) =>
     request(`/guest/capsules/${capsuleId}/replies`, ReplyThreadListResponseSchema, { bearer: guestToken }),
@@ -727,6 +734,28 @@ export const placesApi = {
       auth: true,
       body: ReverseGeocodeRequestSchema.parse(input),
     }),
+};
+
+export const keysApi: KeysApi = {
+  get: async (sinceEpoch) =>
+    (await request(`/keys${sinceEpoch ? `?since=${sinceEpoch}` : ''}`, KeysetResponseSchema, { auth: true })).keyset,
+  nonce: (purpose) => request('/keys/nonce', KeyNonceResponseSchema, { method: 'POST', auth: true, body: { purpose } }),
+  register: async (upload: KeysetUploadWire, signature) => {
+    const { keyset } = await request('/keys', KeysetResponseSchema, { method: 'POST', auth: true, body: { upload, signature } });
+    if (!keyset) throw new ApiClientError('internal_error', 'Something went wrong', 500);
+    return keyset;
+  },
+  emailCode: async () => void (await request('/keys/email-code', z.object({}), { method: 'POST', auth: true, body: {} })),
+  stage: async (upload, reauth, emailCode) =>
+    void (await request('/keys/pending', z.object({}), { method: 'POST', auth: true, body: { upload, reauth, emailCode } })),
+  pending: async () => (await request('/keys/pending', PendingKeysetResponseSchema, { auth: true })).pending?.upload ?? null,
+  cancel: () => request('/keys/pending', z.void(), { method: 'DELETE', auth: true }),
+  commit: async (signature, newKeySignature) =>
+    void (await request('/keys/pending/commit', CommitKeyChangeResponseSchema, {
+      method: 'POST',
+      auth: true,
+      body: { signature, newKeySignature },
+    })),
 };
 
 export type { AuthResponse, MeResponse };

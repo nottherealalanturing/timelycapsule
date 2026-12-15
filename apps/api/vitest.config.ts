@@ -11,5 +11,6 @@ export default defineConfig({
     // Capping concurrent files keeps worst-case connections well under the
     // limit without touching runtime pool config.
     fileParallelism: false,
+    setupFiles: ['./src/test/loopback.setup.ts'],
   },
 });

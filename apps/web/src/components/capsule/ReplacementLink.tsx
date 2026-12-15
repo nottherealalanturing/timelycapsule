@@ -1,11 +1,13 @@
 'use client';
 
 import type { Capsule, Recipient } from '@tc/contracts';
+import { CUSTOM_LINK_PASSPHRASE_MIN_CODE_POINTS } from '@tc/crypto/v2';
 import { Button, Dialog, Input } from '@tc/ui-web';
 import { useEffect, useState, type FormEvent } from 'react';
-import { ApiClientError, recipientsApi } from '../../lib/api-client';
+import { ApiClientError, keysApi, recipientsApi } from '../../lib/api-client';
 import { useAuth } from '../../lib/auth-context';
-import { recoverRecipientLink, WrongPasswordError } from '../../lib/link-recovery';
+import { recoverRecipientLink, WrongPassphraseError } from '../../lib/link-recovery';
+import { deviceStore } from '../../lib/v2/device-store';
 import { SharePanel } from '../composer/SharePanel';
 
 /**
@@ -21,13 +23,17 @@ export function ReplacementLink({
   recipient,
   senderName,
 }: {
-  capsule: Pick<Capsule, 'id' | 'ownerKeyWrap'>;
+  capsule: Pick<Capsule, 'id' | 'ownerKeyWrap' | 'seals'>;
   recipient: Recipient;
   senderName: string;
 }) {
   const { user } = useAuth();
   const [step, setStep] = useState<'closed' | 'password' | 'link'>('closed');
   const [password, setPassword] = useState('');
+  // A capsule that needs a passphrase needs it in the new link too: it is never saved anywhere.
+  const needsPhrase = capsule.seals.some((s) => s.type === 'passphrase');
+  const [phrase, setPhrase] = useState('');
+  const [hint, setHint] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [link, setLink] = useState<string | null>(null);
@@ -36,6 +42,7 @@ export function ReplacementLink({
 
   function reset() {
     setPassword('');
+    setPhrase('');
     setError(null);
     setLink(null);
     setStep('closed');
@@ -49,14 +56,19 @@ export function ReplacementLink({
 
   async function onSubmit(e: FormEvent) {
     e.preventDefault();
-    if (!user?.masterKeyWrap || !capsule.ownerKeyWrap) return;
+    if (!user || !capsule.ownerKeyWrap) return;
     setError(null);
     setBusy(true);
     try {
       const made = await recoverRecipientLink({
-        masterKeyWrap: user.masterKeyWrap,
-        password,
+        userId: user.id,
+        devicePassphrase: password,
+        store: deviceStore,
+        keys: keysApi,
+        capsuleId: capsule.id,
+        recipientId: recipient.id,
         ownerKeyWrap: capsule.ownerKeyWrap,
+        linkPassphrase: needsPhrase ? { passphrase: phrase, kind: 2, hint } : null,
         origin: window.location.origin,
         requestNewToken: async () => (await recipientsApi.newLink(capsule.id, recipient.id)).accessToken,
       });
@@ -64,7 +76,7 @@ export function ReplacementLink({
       setLink(made);
       setStep('link');
     } catch (err) {
-      if (err instanceof WrongPasswordError) setError('That password does not open your capsules. Nothing was changed.');
+      if (err instanceof WrongPassphraseError) setError('That device passphrase does not open your capsules. Nothing was changed.');
       else if (err instanceof ApiClientError) setError(err.message);
       else setError('Could not make a replacement link. Nothing was changed. Try again.');
     } finally {
@@ -92,7 +104,7 @@ export function ReplacementLink({
             one to them yourself. If they have already opened the capsule, a new link is not possible.
           </p>
           <Input
-            label="Your password"
+            label="Your device passphrase"
             type="password"
             autoComplete="current-password"
             autoFocus
@@ -100,6 +112,19 @@ export function ReplacementLink({
             value={password}
             onChange={(e) => setPassword(e.target.value)}
           />
+          {needsPhrase ? (
+            <>
+              <Input
+                label={`Their passphrase, new or the same (at least ${CUSTOM_LINK_PASSPHRASE_MIN_CODE_POINTS} characters)`}
+                type="password"
+                autoComplete="off"
+                required
+                value={phrase}
+                onChange={(e) => setPhrase(e.target.value)}
+              />
+              <Input label="A hint, shown to them" maxLength={60} required value={hint} onChange={(e) => setHint(e.target.value)} />
+            </>
+          ) : null}
           {error ? (
             <p role="alert" className="text-sm text-[var(--color-danger)]">
               {error}
