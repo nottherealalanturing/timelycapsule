@@ -38,6 +38,10 @@ export const UserSchema = z.object({
    * password to derive a wrap key from (T-11 decisions log).
    */
   masterKeyWrap: z.string().nullable(),
+  /** Which key scheme the account uses. Informational: a client never creates keys because of it. */
+  cryptoVersion: z.enum(['none', 'legacy', 'v2']).optional(),
+  /** False for an account that only signs in with Google. Accounts on the new format have no key under a password. */
+  hasPassword: z.boolean().optional(),
   createdAt: z.string(),
 });
 export type User = z.infer<typeof UserSchema>;
@@ -66,8 +70,9 @@ export const SignupRequestSchema = z.object({
    * the user already (06 §A "mandatory nag"). The server only ever stores
    * ciphertext here — see users.masterKeyWrap/recoveryKeyWrap.
    */
-  masterKeyWrap: z.string().min(1),
-  recoveryKeyWrap: z.string().min(1),
+  /** Older scheme only: required while format v2 is off, refused once it is on. */
+  masterKeyWrap: z.string().min(1).optional(),
+  recoveryKeyWrap: z.string().min(1).optional(),
   /** Present when converting a guest session (01 §4.1b / T-15b) — claims that session's capsule(s) into the new account. */
   guestToken: z.string().min(1).optional(),
 });
@@ -166,7 +171,8 @@ export type RecoveryKeyResponse = z.infer<typeof RecoveryKeyResponseSchema>;
 export const ChangePasswordRequestSchema = z.object({
   currentPassword: z.string().min(1),
   newPassword: PasswordSchema,
-  masterKeyWrap: z.string().min(1),
+  /** Older accounts only: the existing key re-wrapped under the new password. */
+  masterKeyWrap: z.string().min(1).optional(),
 });
 export type ChangePasswordRequest = z.infer<typeof ChangePasswordRequestSchema>;
 
@@ -181,8 +187,9 @@ export type ChangePasswordRequest = z.infer<typeof ChangePasswordRequestSchema>;
  */
 export const SetInitialPasswordRequestSchema = z.object({
   newPassword: PasswordSchema,
-  masterKeyWrap: z.string().min(1),
-  recoveryKeyWrap: z.string().min(1),
+  /** Older scheme only, as at signup. */
+  masterKeyWrap: z.string().min(1).optional(),
+  recoveryKeyWrap: z.string().min(1).optional(),
 });
 export type SetInitialPasswordRequest = z.infer<typeof SetInitialPasswordRequestSchema>;
 

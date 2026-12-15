@@ -1,6 +1,7 @@
 import { gcm } from '@noble/ciphers/aes.js';
 import { bufferToChunks, chunkAad, deriveChunkIv, toAsyncIterator } from './aes-chunking';
 import { STREAM_CHUNK_BYTES } from './constants';
+import { nativeAdapters } from './native-adapters';
 import { generateIv } from './random';
 
 /**
@@ -35,9 +36,8 @@ export async function encryptBytes(
   aad?: Uint8Array,
   iv: Uint8Array = generateIv(),
 ): Promise<Encrypted> {
-  const cipher = gcm(key, iv, aad);
-  const ciphertext = cipher.encrypt(plaintext);
-  return { iv, ciphertext };
+  if (nativeAdapters.aesGcm) return { iv, ciphertext: await nativeAdapters.aesGcm.encrypt(key, iv, plaintext, aad ?? null) };
+  return { iv, ciphertext: gcm(key, iv, aad).encrypt(plaintext) };
 }
 
 export async function decryptBytes(
@@ -46,6 +46,7 @@ export async function decryptBytes(
   ciphertext: Uint8Array,
   aad?: Uint8Array,
 ): Promise<Uint8Array> {
+  if (nativeAdapters.aesGcm) return nativeAdapters.aesGcm.decrypt(key, iv, ciphertext, aad ?? null);
   const cipher = gcm(key, iv, aad);
   // `@noble/ciphers` throws a generic Error on auth-tag mismatch, same as
   // WebCrypto's decrypt rejecting — callers already only depend on "throws

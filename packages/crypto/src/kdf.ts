@@ -9,7 +9,7 @@ import { bs } from './buffer-source';
  * (see `deriveKeyFromRecoveryCode`), which is already high-entropy and
  * needs a fast KDF instead, not a slow/memory-hard one.
  */
-export async function deriveKeyFromPassword(password: string, salt: Uint8Array): Promise<Uint8Array> {
+export async function deriveKeyFromPassword(password: string | Uint8Array, salt: Uint8Array): Promise<Uint8Array> {
   return argon2id({
     password,
     salt,
