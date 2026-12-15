@@ -1,3 +1,4 @@
+import { Alert } from 'react-native';
 import type { User } from '@tc/contracts';
 import { unwrapMasterKeyWithPassword } from '@tc/crypto';
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
@@ -71,7 +72,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const login = useCallback(
     async (input: { email: string; password: string }) => {
-      const { user: loggedInUser, tokens } = await authApi.login(input);
+      const { user: loggedInUser, tokens, deletionCancelled } = await authApi.login(input);
+      if (deletionCancelled) {
+        Alert.alert('Deletion cancelled', 'You asked to delete your account, and signing in has cancelled that. Your account is active again, exactly as you left it.');
+      }
       await setTokens(tokens);
       setUser(loggedInUser);
       setAuthState('authenticated');

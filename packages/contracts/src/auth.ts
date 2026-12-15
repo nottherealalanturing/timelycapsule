@@ -56,6 +56,8 @@ export type Tokens = z.infer<typeof TokensSchema>;
 export const AuthResponseSchema = z.object({
   user: UserSchema,
   tokens: TokensSchema,
+  /** True when this sign-in ended a pending account deletion, so the app can say so. */
+  deletionCancelled: z.boolean().optional(),
 });
 export type AuthResponse = z.infer<typeof AuthResponseSchema>;
 

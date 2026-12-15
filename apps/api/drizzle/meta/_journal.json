@@ -120,6 +120,20 @@
       "when": 1797277165936,
       "tag": "0016_new_format_keys",
       "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1797363565936,
+      "tag": "0017_account_deletion",
+      "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1797363625936,
+      "tag": "0018_owner_wrap_purge",
+      "breakpoints": true
     }
   ]
 }

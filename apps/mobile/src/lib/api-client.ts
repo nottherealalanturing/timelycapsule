@@ -30,6 +30,8 @@ import {
   CreateMediaTicketResponseSchema,
   CreateRecipientRequestSchema,
   CreateRecipientResponseSchema,
+  DeleteAccountResponseSchema,
+  DeletionPreviewResponseSchema,
   LoginRequestSchema,
   LogoutRequestSchema,
   MeResponseSchema,
@@ -217,6 +219,11 @@ export const authApi = {
   logout: () => request('/auth/logout', z.void(), { method: 'POST', auth: true, body: LogoutRequestSchema.parse({}) }),
 
   getMe: () => request('/me', MeResponseSchema, { auth: true }),
+
+  getDeletionPreview: () => request('/me/deletion-preview', DeletionPreviewResponseSchema, { auth: true }),
+
+  deleteAccount: (input: { password: string }) =>
+    request('/me', DeleteAccountResponseSchema, { method: 'DELETE', auth: true, body: input }),
 };
 
 /**

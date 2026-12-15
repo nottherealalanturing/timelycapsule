@@ -576,6 +576,7 @@ export default function RevealPage({ base = '/c' }: { base?: '/c' | '/o' }) {
         media={data.media}
         location={data.location}
         replyPrompt={data.replyPrompt}
+        repliesClosed={data.repliesClosed === true}
         allowDownload={data.allowDownload}
         alreadyOpened={data.alreadyOpened}
       />

@@ -1,9 +1,9 @@
 import { eq } from 'drizzle-orm';
-import { capsules, users } from '../../../db/schema/index.js';
+import { capsules } from '../../../db/schema/index.js';
 import { releasesAutomatically } from '../../capsules/index.js';
 import { hasReleasableMedia } from '../../media/index.js';
 import { sendMediaReleaseWarning } from '../../email/index.js';
-import { writeNotification } from '../../notifications/index.js';
+import { getNotifiableOwner, writeNotification } from '../../notifications/index.js';
 import type { ActionHandler } from './dispatch.js';
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
@@ -40,7 +40,7 @@ export const mediaReleaseWarningHandler: ActionHandler = async ({ db, clock, sub
 
   const daysUntil = Math.max(1, Math.round((releaseAt.getTime() - clock.now().getTime()) / MS_PER_DAY));
 
-  const [owner] = await db.select({ email: users.email }).from(users).where(eq(users.id, capsule.ownerId)).limit(1);
+  const owner = await getNotifiableOwner(db, capsule.ownerId);
   if (!owner) return;
 
   await writeNotification(db, {

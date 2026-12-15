@@ -40,6 +40,7 @@ function RecordAtRest({
   thread,
   location,
   replyPrompt,
+  repliesClosed = false,
   allowDownload,
   letterProgress,
 }: {
@@ -51,6 +52,8 @@ function RecordAtRest({
   thread: ReplyThread;
   location: { lat: number; lng: number; name: string } | null;
   replyPrompt: string | null;
+  /** The sender's account was deleted: what was said can be read, but nothing new can be sent. */
+  repliesClosed?: boolean;
   allowDownload: boolean;
   /** 0→1 across the letter's staggered arrival; 1 on a return visit. */
   letterProgress: number;
@@ -196,13 +199,14 @@ function RecordAtRest({
         with it") — a line addressed to the reader, so it belongs above the
         correspondence rather than as a form label buried under five chips.
       */}
-      {replyPrompt ? <p className="text-[length:var(--text-body-s)] text-secondary">{replyPrompt}</p> : null}
+      {replyPrompt && !repliesClosed ? <p className="text-[length:var(--text-body-s)] text-secondary">{replyPrompt}</p> : null}
+      {repliesClosed ? <p className="text-[length:var(--text-body-s)] text-secondary">Replies to this capsule are closed.</p> : null}
       <Correspondence
         replies={replies}
         thread={thread}
         theirName={senderName}
         viewerIs="recipient"
-        onSend={sendReply}
+        onSend={repliesClosed ? undefined : sendReply}
       />
 
       {/*
@@ -245,6 +249,7 @@ export function RevealCeremony({
   media: served,
   location,
   replyPrompt,
+  repliesClosed = false,
   allowDownload,
   alreadyOpened,
 }: {
@@ -256,6 +261,7 @@ export function RevealCeremony({
   media: RevealMedia[];
   location: { lat: number; lng: number; name: string } | null;
   replyPrompt: string | null;
+  repliesClosed?: boolean;
   allowDownload: boolean;
   alreadyOpened: boolean;
 }) {
@@ -294,6 +300,7 @@ export function RevealCeremony({
             thread={thread}
             location={location}
             replyPrompt={replyPrompt}
+            repliesClosed={repliesClosed}
             allowDownload={allowDownload}
             letterProgress={1}
           />
@@ -348,6 +355,7 @@ export function RevealCeremony({
           thread={thread}
           location={location}
           replyPrompt={replyPrompt}
+          repliesClosed={repliesClosed}
           allowDownload={allowDownload}
           letterProgress={letterProgress}
         />

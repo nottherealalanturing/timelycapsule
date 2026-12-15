@@ -2,10 +2,10 @@ import type { Reply, ReplyThread } from '@tc/contracts';
 import { and, asc, eq } from 'drizzle-orm';
 import type { Database } from '../../db/client.js';
 import { ApiError } from '../../lib/errors.js';
-import { capsuleReplies, capsuleRecipients, capsules, users } from '../../db/schema/index.js';
+import { capsuleReplies, capsuleRecipients, capsules } from '../../db/schema/index.js';
 import { hashAccessToken } from '../recipients/index.js';
 import { sendReplyReceived } from '../email/index.js';
-import { writeNotification } from '../notifications/index.js';
+import { getNotifiableOwner, writeNotification } from '../notifications/index.js';
 import { assertNewFormat, contentFormatRejected, isNewFormatCapsule } from '../protocol/index.js';
 
 type ReplyRow = typeof capsuleReplies.$inferSelect;
@@ -84,7 +84,7 @@ async function noticeToSender(
     data: { capsuleId: capsule.id, recipientId: recipient.id },
   });
 
-  const [ownerUser] = await db.select({ email: users.email }).from(users).where(eq(users.id, capsule.ownerId)).limit(1);
+  const ownerUser = await getNotifiableOwner(db, capsule.ownerId);
   if (!ownerUser) return;
 
   await sendReplyReceived(db, ownerUser.email, {
@@ -112,6 +112,8 @@ async function findRecipientByToken(db: Database, rawToken: string) {
 export async function writeRecipientReply(db: Database, rawToken: string, bodyEnc: string, messageId?: string): Promise<Reply> {
   const { recipient, capsule } = await findRecipientByToken(db, rawToken);
   assertOpened(capsule.state);
+  // The owner's account is gone, so nobody could read what is written: say so instead of accepting it.
+  if (capsule.ownerDeletedAt) throw new ApiError('replies_closed', 'Replies to this capsule are closed', 409);
   checkReplyFormat(capsule, bodyEnc, messageId);
 
   const row = await insertReply(db, { id: messageId, capsuleId: capsule.id, recipientId: recipient.id, author: 'recipient', bodyEnc });

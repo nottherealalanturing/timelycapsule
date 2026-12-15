@@ -3,7 +3,7 @@ import { and, desc, eq, inArray, isNull, lt } from 'drizzle-orm';
 import type { Database } from '../../db/client.js';
 import { ApiError } from '../../lib/errors.js';
 import { buildPage, decodeCursor, type PageResult } from '../../lib/pagination.js';
-import { notificationPrefs, notifications, pushTokens } from '../../db/schema/index.js';
+import { notificationPrefs, notifications, pushTokens, users } from '../../db/schema/index.js';
 
 const DEFAULT_PREFS: NotificationPrefs = { quietHours: null, emailOptOut: [] };
 
@@ -77,6 +77,17 @@ export function isWithinQuietHours(prefs: NotificationPrefs, nowHHmm: string): b
 }
 
 /**
+ * The owner's address, or null when nothing owner-specific may be sent: the account is gone, or deletion has been
+ * asked for and is waiting out its 30 days. Cancelling the deletion makes the account `active` again, which restores
+ * notices with no other step.
+ */
+export async function getNotifiableOwner(db: Database, userId: string): Promise<{ email: string } | null> {
+  const [row] = await db.select({ email: users.email, status: users.status }).from(users).where(eq(users.id, userId)).limit(1);
+  if (!row || (row.status !== 'active' && row.status !== 'unverified')) return null;
+  return { email: row.email };
+}
+
+/**
  * Writes the in-app notification row. In-app is always written regardless
  * of `emailOptOut` — that pref only governs the email channel (03-ARCHITECTURE.md
  * §11's matrix treats push/email/in-app as independent columns).
@@ -85,6 +96,7 @@ export async function writeNotification(
   db: Database,
   input: { userId: string; category: NotificationCategory; title: string; body?: string; data?: unknown },
 ): Promise<void> {
+  if (!(await getNotifiableOwner(db, input.userId))) return;
   await db.insert(notifications).values({
     userId: input.userId,
     category: input.category,

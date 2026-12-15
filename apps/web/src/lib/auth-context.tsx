@@ -30,6 +30,16 @@ interface AuthContextValue {
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
+/** The sign-in page reads this once, to tell the person their account deletion was cancelled. */
+export const DELETION_CANCELLED_KEY = 'tc.deletionCancelled';
+function rememberDeletionCancelled(): void {
+  try {
+    sessionStorage.setItem(DELETION_CANCELLED_KEY, '1');
+  } catch {
+    // Storage unavailable: the sign-in still works and the deletion is still cancelled.
+  }
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient();
   // Three states, not two — `null` means "haven't checked localStorage yet."
@@ -110,7 +120,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const login: AuthContextValue['login'] = useCallback(
     async (input) => {
-      const { user: loggedInUser, tokens } = await authApi.login(input);
+      const { user: loggedInUser, tokens, deletionCancelled } = await authApi.login(input);
+      if (deletionCancelled) rememberDeletionCancelled();
       clearKeys();
       setTokens(tokens);
       setHasTokens(true);
@@ -132,7 +143,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const googleOAuth: AuthContextValue['googleOAuth'] = useCallback(
     async (idToken) => {
-      const { user: oauthUser, tokens } = await authApi.googleOAuth({ idToken });
+      const { user: oauthUser, tokens, deletionCancelled } = await authApi.googleOAuth({ idToken });
+      if (deletionCancelled) rememberDeletionCancelled();
       clearKeys();
       setTokens(tokens);
       setHasTokens(true);

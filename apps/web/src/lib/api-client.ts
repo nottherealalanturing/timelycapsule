@@ -31,6 +31,8 @@ import {
   NewLinkResponseSchema,
   CreateTagRequestSchema,
   DeleteAccountRequestSchema,
+  DeleteAccountResponseSchema,
+  DeletionNonceResponseSchema,
   DeletionPreviewResponseSchema,
   ExportResponseSchema,
   ExtendCapsuleRequestSchema,
@@ -718,8 +720,10 @@ export const settingsApi = {
 
   getDeletionPreview: () => request('/me/deletion-preview', DeletionPreviewResponseSchema, { auth: true }),
 
+  getDeletionNonce: () => request('/me/deletion-nonce', DeletionNonceResponseSchema, { method: 'POST', auth: true, body: {} }),
+
   deleteAccount: (input: DeleteAccountRequest) =>
-    request('/me', z.unknown(), { method: 'DELETE', auth: true, body: DeleteAccountRequestSchema.parse(input) }),
+    request('/me', DeleteAccountResponseSchema, { method: 'DELETE', auth: true, body: DeleteAccountRequestSchema.parse(input) }),
 };
 
 /**

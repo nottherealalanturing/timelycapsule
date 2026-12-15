@@ -48,3 +48,14 @@ Before the first build: confirm the team ID (`J32F43M92R` in `apple-app-site-ass
 - `expo prebuild --platform ios` succeeds; bundle id `com.timelycapsule.app`, associated domain `applinks:timelycapsule.com`, camera, microphone, photo-library and location strings are in `Info.plist`; the `TcAead` pod is found by Expo autolinking.
 - The iOS `TcAead` module (CryptoKit) was compiled on macOS and its output is byte-identical to the portable `@noble/ciphers` implementation for AES-256-GCM (with and without additional data) and SHA-256; tampered data and mismatched additional data are rejected (`apps/mobile/modules/tc-aead/scripts/verify-parity.sh`).
 - NOT verified: building the iOS app, running it in a simulator, running the module inside Hermes, performance on a device.
+
+## Android signing (fixes the "too late to add signing configs" Gradle failure)
+Cause: the machine-wide init script `~/.gradle/init.d/timelycapsule-eas-signing.gradle` mutates signing configs after
+evaluation, which fails on a freshly prebuilt project. Do not edit that script. For local release builds:
+1. `npx expo prebuild --platform android`, then add to `android/app/build.gradle` a `release` signingConfig reading
+   `TC_KEYSTORE`, `TC_STORE_PASS`, `TC_KEY_ALIAS`, `TC_KEY_PASS` from `~/.tc-signing.env` (never committed).
+2. Build with an isolated Gradle home so the init script is not applied:
+   `GRADLE_USER_HOME=<scratch>/gradle-home ./gradlew bundleRelease -PreactNativeArchitectures=arm64-v8a`
+3. For Play uploads, prefer EAS-managed credentials; with Play App Signing the upload key fingerprint is what Play asks
+   for (`keytool -list -v -keystore <upload keystore>`), and the app-signing SHA-256 shown in Play Console must then be
+   added to `assetlinks.json` on timelycapsule.com so App Links verify for Play-installed builds.

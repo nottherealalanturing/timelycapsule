@@ -245,7 +245,7 @@ function UnlockedReveal({ base, token, data }: { base: LinkBase; token: string; 
         openFile={letter.openFile}
         alreadyOpened={data.alreadyOpened}
       />
-      <RecipientReplies token={token} link={key.link} capsuleKey={key.capsuleKey} senderName={data.senderName} />
+      <RecipientReplies token={token} link={key.link} capsuleKey={key.capsuleKey} senderName={data.senderName} closed={data.repliesClosed === true} />
     </ScrollView>
   );
 }

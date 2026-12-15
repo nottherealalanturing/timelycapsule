@@ -77,6 +77,8 @@ export const RevealUnlockedResponseSchema = z.object({
   media: z.array(RevealMediaSchema),
   location: z.object({ lat: z.number(), lng: z.number(), name: z.string() }).nullable(),
   replyPrompt: z.string().nullable(),
+  /** True when the owner's account was deleted: existing replies can be read but new ones are refused. */
+  repliesClosed: z.boolean().optional(),
   passphraseSeal: z.object({ hint: z.string(), wrappedKeyB64: z.string() }).nullable(),
   allowDownload: z.boolean(),
   recipientsVisible: z.boolean(),

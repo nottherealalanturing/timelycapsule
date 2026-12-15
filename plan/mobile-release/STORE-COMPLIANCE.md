@@ -50,3 +50,9 @@ The app lets people write and send private letters to chosen recipients. There i
 ## Store listing requirements still to be supplied by the owner
 
 App name and subtitle, short and full descriptions, screenshots (phone sizes for both stores; Apple needs 6.9" or 6.5"), feature graphic (Google, 1024x500), 512x512 icon (exists as `assets/icon.png`; Apple needs 1024x1024 without transparency), category, support URL (`/support` once deployed), privacy policy URL, marketing URL, copyright holder, contact email and phone for reviewers, and a reviewer demo account (never a real user's). Business address or D-U-N-S number if Apple or Google asks for it for organisation accounts.
+
+## Update 2026-12-15: account deletion
+In-app deletion exists (mobile Profile > Delete account; web Settings > Data) and a public page at `/delete-account`
+(needs deploy before store submission). Google Play data-safety "deletion URL" = `https://timelycapsule.com/delete-account`.
+Apple requires in-app initiation (done). Declare accurately: some data (encrypted capsules sent to recipients) is kept
+after deletion; see `ACCOUNT-DELETION-IMPLEMENTED.md`. Privacy policy and terms remain placeholders and must describe this.

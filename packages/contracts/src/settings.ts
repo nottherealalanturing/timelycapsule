@@ -61,7 +61,7 @@ export type ExportResponse = z.infer<typeof ExportResponseSchema>;
 
 // --- Account deletion (F8, 02-UX-DESIGN.md §7) ---
 
-/** A sealed capsule with real (non-suppressed) recipients — the owner must choose its fate before deleting. Already-unlocked capsules with recipients are auto-preserved (anonymized) without asking; capsules with no real recipients are simply deleted with the account. */
+/** A capsule that will keep being delivered after the account is deleted. */
 export const DeletionPreviewItemSchema = z.object({
   id: z.string().uuid(),
   title: z.string().nullable(),
@@ -73,19 +73,28 @@ export const DeletionPreviewItemSchema = z.object({
 });
 export type DeletionPreviewItem = z.infer<typeof DeletionPreviewItemSchema>;
 
+/**
+ * What deleting the account does to the person's capsules. Sealed and already-opened capsules with at least one
+ * recipient are kept and still delivered, with no owner. Everything else (drafts, capsules in the trash, withdrawn
+ * or expired ones, and sealed capsules nobody can receive) is deleted with its files. No decision is asked of the
+ * person; there is nothing to choose.
+ */
 export const DeletionPreviewResponseSchema = z.object({
-  needsDecision: z.array(DeletionPreviewItemSchema),
+  kept: z.array(DeletionPreviewItemSchema),
+  deletedCount: z.number(),
 });
 export type DeletionPreviewResponse = z.infer<typeof DeletionPreviewResponseSchema>;
 
-export const CapsuleDeletionDecisionSchema = z.object({
-  capsuleId: z.string().uuid(),
-  action: z.enum(['deliver', 'withdraw']),
-});
-export type CapsuleDeletionDecision = z.infer<typeof CapsuleDeletionDecisionSchema>;
-
-export const DeleteAccountRequestSchema = z.object({
-  password: z.string().min(1),
-  capsuleDecisions: z.array(CapsuleDeletionDecisionSchema),
-});
+/** Re-authentication is a password, or, for an account that signs in with Google, a fresh Google token bound to the nonce. */
+export const DeleteAccountRequestSchema = z.union([
+  z.object({ password: z.string().min(1) }),
+  z.object({ googleIdToken: z.string().min(1) }),
+]);
 export type DeleteAccountRequest = z.infer<typeof DeleteAccountRequestSchema>;
+
+export const DeletionNonceResponseSchema = z.object({ nonce: z.string() });
+export type DeletionNonceResponse = z.infer<typeof DeletionNonceResponseSchema>;
+
+/** The account is disabled until `scheduledFor`; signing in again before then cancels the deletion. */
+export const DeleteAccountResponseSchema = z.object({ scheduledFor: z.string().datetime() });
+export type DeleteAccountResponse = z.infer<typeof DeleteAccountResponseSchema>;

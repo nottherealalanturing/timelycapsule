@@ -12,7 +12,7 @@ interface Shown {
 }
 
 /** The recipient's thread with the sender. Encrypted on this phone with the capsule's key. */
-export function RecipientReplies({ token, link, capsuleKey, senderName }: { token: string; link: ParsedLink; capsuleKey: Uint8Array; senderName: string }) {
+export function RecipientReplies({ token, link, capsuleKey, senderName, closed = false }: { closed?: boolean; token: string; link: ParsedLink; capsuleKey: Uint8Array; senderName: string }) {
   const [replies, setReplies] = useState<Shown[] | null>(null);
   const [attempt, setAttempt] = useState(0);
 
@@ -52,7 +52,13 @@ export function RecipientReplies({ token, link, capsuleKey, senderName }: { toke
           <Text style={styles.text}>{reply.text ?? 'This could not be opened with the key for this capsule.'}</Text>
         </View>
       ))}
-      <ReplyBox label={`Write back to ${senderName}`} onSend={send} />
+      {closed ? (
+        <Text style={styles.text} accessibilityRole="text">
+          Replies to this capsule are closed.
+        </Text>
+      ) : (
+        <ReplyBox label={`Write back to ${senderName}`} onSend={send} />
+      )}
     </View>
   );
 }

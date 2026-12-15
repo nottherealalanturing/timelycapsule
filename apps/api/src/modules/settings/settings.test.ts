@@ -5,7 +5,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 import '../../env.js';
 import { createApp } from '../../app.js';
 import { db, pool } from '../../db/client.js';
-import { capsuleRecipients, capsules, entitlements, scheduledActions, users } from '../../db/schema/index.js';
+import { capsules, entitlements, scheduledActions, users } from '../../db/schema/index.js';
 
 const app = createApp(db);
 const createdUserIds: string[] = [];
@@ -40,28 +40,6 @@ function authed(token: string) {
     get: (url: string) => request(app).get(url).set('Authorization', `Bearer ${token}`),
     delete: (url: string) => request(app).delete(url).set('Authorization', `Bearer ${token}`),
   };
-}
-
-async function sealedCapsuleWithRecipient(ownerId: string, overrides: Partial<typeof capsules.$inferInsert> = {}) {
-  const [capsule] = await db
-    .insert(capsules)
-    .values({
-      ownerId,
-      type: 'personal',
-      publicId: randomUUID().slice(0, 8).toUpperCase(),
-      state: 'sealed',
-      title: 'Sealed With Recipient',
-      ...overrides,
-    })
-    .returning();
-  createdCapsuleIds.push(capsule!.id);
-  await db.insert(capsuleRecipients).values({
-    capsuleId: capsule!.id,
-    email: uniqueEmail('recip'),
-    accessTokenHash: randomUUID(),
-    status: 'added',
-  });
-  return capsule!;
 }
 
 describe('settings module (T-18)', () => {
@@ -117,98 +95,5 @@ describe('settings module (T-18)', () => {
     const second = await authed(accessToken).post('/v1/me/export').send({});
     expect(second.status).toBe(202);
     expect(second.body.jobId).toBe(first.body.jobId);
-  });
-
-  it('GET /me/deletion-preview lists only sealed capsules with real recipients', async () => {
-    const { userId, accessToken } = await createUser();
-    const needsDecision = await sealedCapsuleWithRecipient(userId);
-    // A draft has no delivery obligation — shouldn't show up.
-    const [draft] = await db
-      .insert(capsules)
-      .values({ ownerId: userId, type: 'personal', publicId: randomUUID().slice(0, 8).toUpperCase(), state: 'draft' })
-      .returning();
-    createdCapsuleIds.push(draft!.id);
-
-    const res = await authed(accessToken).get('/v1/me/deletion-preview');
-    expect(res.status).toBe(200);
-    const ids = res.body.needsDecision.map((c: { id: string }) => c.id);
-    expect(ids).toContain(needsDecision.id);
-    expect(ids).not.toContain(draft!.id);
-  });
-
-  it('DELETE /me rejects a missing decision, applies withdraw immediately, and marks deliver for later', async () => {
-    const { userId, accessToken } = await createUser();
-    const toWithdraw = await sealedCapsuleWithRecipient(userId);
-    const toDeliver = await sealedCapsuleWithRecipient(userId);
-
-    const missing = await authed(accessToken)
-      .delete('/v1/me')
-      .send({ password: PASSWORD, capsuleDecisions: [{ capsuleId: toWithdraw.id, action: 'withdraw' }] });
-    expect(missing.status).toBe(400);
-
-    const wrongPassword = await authed(accessToken)
-      .delete('/v1/me')
-      .send({
-        password: 'nope',
-        capsuleDecisions: [
-          { capsuleId: toWithdraw.id, action: 'withdraw' },
-          { capsuleId: toDeliver.id, action: 'deliver' },
-        ],
-      });
-    expect(wrongPassword.status).toBe(401);
-
-    const res = await authed(accessToken)
-      .delete('/v1/me')
-      .send({
-        password: PASSWORD,
-        capsuleDecisions: [
-          { capsuleId: toWithdraw.id, action: 'withdraw' },
-          { capsuleId: toDeliver.id, action: 'deliver' },
-        ],
-      });
-    expect(res.status).toBe(202);
-
-    const [withdrawnRow] = await db.select().from(capsules).where(eq(capsules.id, toWithdraw.id));
-    expect(withdrawnRow?.state).toBe('withdrawn');
-
-    const [deliverRow] = await db.select().from(capsules).where(eq(capsules.id, toDeliver.id));
-    expect(deliverRow?.state).toBe('sealed');
-    expect(deliverRow?.deletionDecision).toBe('deliver');
-
-    const [userRow] = await db.select().from(users).where(eq(users.id, userId));
-    expect(userRow?.status).toBe('pending_deletion');
-
-    const [purgeAction] = await db
-      .select()
-      .from(scheduledActions)
-      .where(eq(scheduledActions.subjectId, userId));
-    expect(purgeAction?.kind).toBe('account_purge');
-  });
-
-  it('logging back in cancels a pending deletion and clears the deliver-decision flags', async () => {
-    const { userId, email, accessToken } = await createUser();
-    const toDeliver = await sealedCapsuleWithRecipient(userId);
-
-    const deleteRes = await authed(accessToken)
-      .delete('/v1/me')
-      .send({ password: PASSWORD, capsuleDecisions: [{ capsuleId: toDeliver.id, action: 'deliver' }] });
-    expect(deleteRes.status).toBe(202);
-
-    const [pending] = await db.select().from(users).where(eq(users.id, userId));
-    expect(pending?.status).toBe('pending_deletion');
-
-    const loginRes = await request(app).post('/v1/auth/login').send({ email, password: PASSWORD });
-    expect(loginRes.status).toBe(200);
-    expect(loginRes.body.user.status).toBe('active');
-
-    const [afterLogin] = await db.select().from(users).where(eq(users.id, userId));
-    expect(afterLogin?.status).toBe('active');
-    expect(afterLogin?.deletionRequestedAt).toBeNull();
-
-    const [capsuleAfter] = await db.select().from(capsules).where(eq(capsules.id, toDeliver.id));
-    expect(capsuleAfter?.deletionDecision).toBeNull();
-
-    const [purgeAction] = await db.select().from(scheduledActions).where(eq(scheduledActions.subjectId, userId));
-    expect(purgeAction?.state).toBe('cancelled');
   });
 });

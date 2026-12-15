@@ -24,7 +24,7 @@ const TABLE: Record<Class, string> = {
   guest: `POST /guest/sessions, POST /guest/capsules, PATCH /guest/capsules/:id, POST /guest/capsules/:id/media/tickets,
     POST /guest/media/:id/complete, PATCH /guest/media/:id, DELETE /guest/media/:id, POST /guest/capsules/:id/seal`,
   account: `DELETE /auth/sessions/:id, POST /auth/verify-email, POST /auth/verify-email/resend, POST /auth/password/change,
-    PATCH /me, DELETE /me, POST /me/export, POST /notifications/read, PUT /me/notification-prefs, DELETE /me/push-tokens/:id,
+    PATCH /me, DELETE /me, POST /me/deletion-nonce, POST /me/export, POST /notifications/read, PUT /me/notification-prefs, DELETE /me/push-tokens/:id,
     POST /blocks, DELETE /blocks/:email, POST /received/:id/report`,
   legacy: `POST /capsules/:id/archive, POST /capsules/:id/unarchive, POST /capsules/:id/trash, POST /capsules/:id/restore,
     POST /capsules/:id/withdraw, POST /capsules/:id/purge`,

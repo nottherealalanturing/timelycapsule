@@ -53,6 +53,7 @@ export default function ProfileTab() {
       </Text>
       {user ? <Text style={styles.email}>{user.email}</Text> : null}
       {keys?.kind === 'v2' ? <Button quiet label="Recovery key and passphrase" onPress={() => router.push('/(app)/security')} /> : null}
+      <Button quiet label="Delete account" onPress={() => router.push('/(app)/delete-account')} />
       <TouchableOpacity
         style={[styles.button, loggingOut && styles.buttonDisabled]}
         onPress={onLogout}
