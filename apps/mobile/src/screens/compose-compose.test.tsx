@@ -1,9 +1,10 @@
 import type { Capsule, Recipient } from '@tc/contracts';
-import { generateMasterKey } from '@tc/crypto';
 import { act } from 'react';
 import { Modal, Pressable, Text, TextInput } from 'react-native';
 import TestRenderer from 'react-test-renderer';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { UnlockedKeys } from '@tc/crypto/v2';
+import { makeOwnerKeys, wrappedKey, writtenLetter } from '../test-support/v2';
 import { MediaSourceSheet } from '../components/media-source-sheet';
 import { VoiceRecorder } from '../components/voice-recorder';
 
@@ -23,6 +24,11 @@ const back = vi.fn();
 const push = vi.fn();
 let routeId = '11111111-1111-1111-1111-111111111111';
 const router = { back, push };
+vi.mock('expo-secure-store', () => ({
+  getItemAsync: async () => null,
+  setItemAsync: async () => {},
+  deleteItemAsync: async () => {},
+}));
 vi.mock('expo-router', () => ({
   useRouter: () => router,
   useLocalSearchParams: () => ({ id: routeId }),
@@ -80,10 +86,11 @@ vi.mock('expo-file-system', () => ({
   },
 }));
 
-let mockMasterKey: Uint8Array | null = null;
-vi.mock('../lib/master-key-context', () => ({
-  useMasterKey: () => ({ masterKey: mockMasterKey }),
+let mockKeys: UnlockedKeys | null = null;
+vi.mock('../lib/keys-context', () => ({
+  useKeys: () => ({ keys: mockKeys }),
 }));
+vi.mock('../lib/v2/protocol', () => ({ useCreationBlocker: () => ({ blocker: null, refresh: () => {} }) }));
 
 // Stable object reference (not a fresh literal per call) — a fresh object
 // every render would look like a changed `user` to any effect/useCallback
@@ -263,6 +270,11 @@ let mediaSeq: number;
  */
 let serverMediaRows: Record<string, unknown>[];
 
+let ownerKeys: UnlockedKeys;
+beforeAll(async () => {
+  ownerKeys = await makeOwnerKeys();
+});
+
 beforeEach(() => {
   vi.useFakeTimers();
   back.mockReset();
@@ -275,7 +287,7 @@ beforeEach(() => {
   // `ownerKeyWrap` instead, so bootstrap's generate-branch never fires.
   patchFn.mockReset().mockImplementation(async (_id: string, fields: Record<string, unknown>) => ({ capsule: capsuleFixture(fields) }));
   recipientsFn.mockReset().mockResolvedValue({ data: [] });
-  mockMasterKey = generateMasterKey();
+  mockKeys = ownerKeys;
   routeId = '11111111-1111-1111-1111-111111111111';
   saveLocalDraftFn.mockReset().mockResolvedValue(undefined);
   loadLocalDraftFn.mockReset().mockResolvedValue({ status: 'none' });
@@ -290,7 +302,7 @@ beforeEach(() => {
   ticketInputs = new Map();
   mediaSeq = 0;
   createTicketFn.mockReset().mockImplementation(async (_capsuleId: string, input: { name: string; mime: string; sizeBytes: number }) => {
-    const mediaId = `media-${++mediaSeq}`;
+    const mediaId = `00000000-0000-4000-8000-00000000000${++mediaSeq}`;
     ticketInputs.set(mediaId, input);
     return { mediaId, uploadId: 'upload-1', parts: [{ partNumber: 1, url: `https://r2.example/${mediaId}` }] };
   });
@@ -346,8 +358,7 @@ describe('ComposeScreen', () => {
       await flush();
       expect(texts(instance)).toContain("We couldn't load this capsule.");
 
-      const { wrapCapsuleKeyForOwner } = await import('@tc/crypto');
-      const ownerKeyWrap = await wrapCapsuleKeyForOwner(generateMasterKey(), mockMasterKey!);
+      const { ownerKeyWrap } = await wrappedKey(mockKeys!, routeId);
       get.mockResolvedValueOnce({ capsule: capsuleFixture({ ownerKeyWrap }) });
       const retryButton = instance.root.findAllByType(Pressable).find((n) => n.props.accessibilityLabel !== 'Back')!;
       await act(async () => {
@@ -366,8 +377,7 @@ describe('ComposeScreen', () => {
       // revert `type` back to the fixture default ('personal'), which this
       // assertion cannot tell apart from a real self-capsule (both read as
       // "For yourself" once there are no recipients either way).
-      const { wrapCapsuleKeyForOwner } = await import('@tc/crypto');
-      const ownerKeyWrap = await wrapCapsuleKeyForOwner(generateMasterKey(), mockMasterKey!);
+      const { ownerKeyWrap } = await wrappedKey(mockKeys!, routeId);
       get.mockResolvedValue({ capsule: capsuleFixture({ type: 'self', ownerKeyWrap }) });
       const instance = await renderScreen();
       await flush();
@@ -391,8 +401,7 @@ describe('ComposeScreen', () => {
     });
 
     it('reads the chosen date once unlockAt is set', async () => {
-      const { wrapCapsuleKeyForOwner } = await import('@tc/crypto');
-      const ownerKeyWrap = await wrapCapsuleKeyForOwner(generateMasterKey(), mockMasterKey!);
+      const { ownerKeyWrap } = await wrappedKey(mockKeys!, routeId);
       get.mockResolvedValue({ capsule: capsuleFixture({ type: 'self', unlockAt: '2027-06-15T09:00:00.000Z', ownerKeyWrap }) });
       const instance = await renderScreen();
       await flush();
@@ -411,13 +420,8 @@ describe('ComposeScreen', () => {
 
   describe('the letter editor', () => {
     it('loads existing content back into the field as plain text', async () => {
-      const { wrapCapsuleKeyForOwner, encryptBytes } = await import('@tc/crypto');
-      const capsuleKey = generateMasterKey();
-      const ownerKeyWrap = await wrapCapsuleKeyForOwner(capsuleKey, mockMasterKey!);
-      const { encodeIvCiphertext, textToEnvelope } = await import('../lib/capsule-crypto');
-      const envelope = textToEnvelope('Dear future me,\nI hope this finds you well.');
-      const { iv, ciphertext } = await encryptBytes(capsuleKey, new TextEncoder().encode(JSON.stringify(envelope)));
-      const contentDocEnc = encodeIvCiphertext(iv, ciphertext);
+      const { capsuleKey, ownerKeyWrap } = await wrappedKey(mockKeys!, routeId);
+      const contentDocEnc = await writtenLetter(capsuleKey, routeId, 'Dear future me,\nI hope this finds you well.');
       get.mockResolvedValue({ capsule: capsuleFixture({ ownerKeyWrap, contentDocEnc }) });
 
       const instance = await renderScreen();
@@ -427,8 +431,7 @@ describe('ComposeScreen', () => {
     });
 
     it('typing, empty content, multiple paragraphs, and Unicode all update the field without error', async () => {
-      const { wrapCapsuleKeyForOwner } = await import('@tc/crypto');
-      const ownerKeyWrap = await wrapCapsuleKeyForOwner(generateMasterKey(), mockMasterKey!);
+      const { ownerKeyWrap } = await wrappedKey(mockKeys!, routeId);
       get.mockResolvedValue({ capsule: capsuleFixture({ type: 'self', ownerKeyWrap }) });
       patchFn.mockImplementation(async (_id: string, fields: Record<string, unknown>) => ({ capsule: capsuleFixture({ type: 'self', ownerKeyWrap, ...fields }) }));
       const instance = await renderScreen();
@@ -446,8 +449,7 @@ describe('ComposeScreen', () => {
     });
 
     it('debounces autosave — no PATCH until ~3s after the last keystroke', async () => {
-      const { wrapCapsuleKeyForOwner } = await import('@tc/crypto');
-      const ownerKeyWrap = await wrapCapsuleKeyForOwner(generateMasterKey(), mockMasterKey!);
+      const { ownerKeyWrap } = await wrappedKey(mockKeys!, routeId);
       get.mockResolvedValue({ capsule: capsuleFixture({ type: 'self', ownerKeyWrap }) });
       const instance = await renderScreen();
       await flush();
@@ -484,8 +486,7 @@ describe('ComposeScreen', () => {
     });
 
     it('shows the specific message when the capsule has already been sealed', async () => {
-      const { wrapCapsuleKeyForOwner } = await import('@tc/crypto');
-      const ownerKeyWrap = await wrapCapsuleKeyForOwner(generateMasterKey(), mockMasterKey!);
+      const { ownerKeyWrap } = await wrappedKey(mockKeys!, routeId);
       get.mockResolvedValue({ capsule: capsuleFixture({ type: 'self', ownerKeyWrap }) });
       const { ApiClientError } = await import('../lib/api-client');
       patchFn.mockRejectedValue(new ApiClientError('capsule_sealed', 'sealed', 409));
@@ -501,8 +502,7 @@ describe('ComposeScreen', () => {
 
   describe('navigation', () => {
     it('the back button flushes any pending autosave, then calls router.back()', async () => {
-      const { wrapCapsuleKeyForOwner } = await import('@tc/crypto');
-      const ownerKeyWrap = await wrapCapsuleKeyForOwner(generateMasterKey(), mockMasterKey!);
+      const { ownerKeyWrap } = await wrappedKey(mockKeys!, routeId);
       get.mockResolvedValue({ capsule: capsuleFixture({ type: 'self', ownerKeyWrap }) });
       const instance = await renderScreen();
       await flush();
@@ -564,7 +564,7 @@ describe('ComposeScreen', () => {
       await flush(0);
       expect(createTicketFn).toHaveBeenCalledWith(
         '11111111-1111-1111-1111-111111111111',
-        { name: 'photo.jpg', mime: 'image/jpeg', sizeBytes: expect.any(Number) },
+        { name: 'attachment', mime: 'image/jpeg', sizeBytes: expect.any(Number) },
         expect.any(String),
       );
       const rendered = texts(instance).join(' ');
@@ -615,7 +615,7 @@ describe('ComposeScreen', () => {
 
       act(() => instance.root.findByProps({ accessibilityLabel: 'Remove a.jpg' }).props.onPress());
       await flush(0);
-      expect(deleteMediaFn).toHaveBeenCalledWith('media-1');
+      expect(deleteMediaFn).toHaveBeenCalledWith('00000000-0000-4000-8000-000000000001');
       expect(texts(instance).join(' ')).not.toContain('a.jpg');
     });
 
@@ -690,7 +690,11 @@ describe('ComposeScreen', () => {
       // once the pipeline has actually finished.
       await flush(0);
 
-      expect(saveLocalDraftFn).not.toHaveBeenCalled();
+      // Only the letter and the list of names are kept: never the file's bytes.
+      for (const [, , draft] of saveLocalDraftFn.mock.calls) {
+        expect(Object.keys(draft as object).sort()).toEqual(['envelope', 'files']);
+        expect(JSON.stringify(draft)).not.toContain('1,2,3,4');
+      }
     });
 
     it('picking media does not disturb the letter already being written', async () => {
@@ -924,7 +928,11 @@ describe('ComposeScreen', () => {
       act(() => instance.root.findByType(VoiceRecorder).props.onAccept(normalizeVoiceRecording('file:///x.m4a', 1000)));
       await flush(0);
 
-      expect(saveLocalDraftFn).not.toHaveBeenCalled();
+      // Only the letter and the list of names are kept: never the file's bytes.
+      for (const [, , draft] of saveLocalDraftFn.mock.calls) {
+        expect(Object.keys(draft as object).sort()).toEqual(['envelope', 'files']);
+        expect(JSON.stringify(draft)).not.toContain('1,2,3,4');
+      }
     });
 
     it('recording does not disturb the letter already being written', async () => {
@@ -960,10 +968,10 @@ describe('ComposeScreen', () => {
 
       expect(createTicketFn).toHaveBeenCalledWith(
         '11111111-1111-1111-1111-111111111111',
-        { name: media.name, mime: 'audio/mp4', sizeBytes: expect.any(Number) },
+        { name: 'attachment', mime: 'audio/webm', sizeBytes: expect.any(Number) },
         expect.any(String),
       );
-      expect(completeFn).toHaveBeenCalledWith('media-1', { parts: [{ partNumber: 1, eTag: 'etag-1' }], durationMs: 4200, width: undefined, height: undefined }, expect.any(String));
+      expect(completeFn).toHaveBeenCalledWith('00000000-0000-4000-8000-000000000001', { parts: [{ partNumber: 1, eTag: 'etag-1' }], durationMs: 4200, width: undefined, height: undefined }, expect.any(String));
       expect(texts(instance).join(' ')).toContain(media.name);
     });
 
@@ -1006,8 +1014,7 @@ describe('ComposeScreen', () => {
     });
 
     it('becomes an enabled "Review" control once something has been written', async () => {
-      const { wrapCapsuleKeyForOwner } = await import('@tc/crypto');
-      const ownerKeyWrap = await wrapCapsuleKeyForOwner(generateMasterKey(), mockMasterKey!);
+      const { ownerKeyWrap } = await wrappedKey(mockKeys!, routeId);
       get.mockResolvedValue({ capsule: capsuleFixture({ type: 'self', ownerKeyWrap }) });
       const instance = await renderScreen();
       await flush();
@@ -1020,8 +1027,7 @@ describe('ComposeScreen', () => {
     });
 
     it('flushes any pending autosave, then navigates to Review for this same capsule', async () => {
-      const { wrapCapsuleKeyForOwner } = await import('@tc/crypto');
-      const ownerKeyWrap = await wrapCapsuleKeyForOwner(generateMasterKey(), mockMasterKey!);
+      const { ownerKeyWrap } = await wrappedKey(mockKeys!, routeId);
       get.mockResolvedValue({ capsule: capsuleFixture({ type: 'self', ownerKeyWrap }) });
       const instance = await renderScreen();
       await flush();

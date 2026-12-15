@@ -1,6 +1,6 @@
 import { Redirect, Slot } from 'expo-router';
 import { useAuth } from '../../src/lib/auth-context';
-import { MasterKeyGate } from '../../src/components/master-key-gate';
+import { KeyGate } from '../../src/components/key-gate';
 
 /**
  * Route guard for the entire authenticated group. `authState === 'unknown'`
@@ -19,8 +19,8 @@ export default function AppLayout() {
   }
 
   return (
-    <MasterKeyGate>
+    <KeyGate>
       <Slot />
-    </MasterKeyGate>
+    </KeyGate>
   );
 }

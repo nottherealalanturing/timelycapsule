@@ -1,6 +1,10 @@
 import { useState } from 'react';
-import { ActivityIndicator, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { ActivityIndicator, Alert, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { useRouter } from 'expo-router';
+import { Button } from '../../../src/components/form';
+import { useKeys } from '../../../src/lib/keys-context';
 import { useAuth } from '../../../src/lib/auth-context';
+import { hasRecipientTokens } from '../../../src/lib/recipient-token-store';
 import { colors, radius, space } from '../../../src/lib/tokens';
 
 /**
@@ -13,9 +17,11 @@ import { colors, radius, space } from '../../../src/lib/tokens';
  */
 export default function ProfileTab() {
   const { user, logout } = useAuth();
+  const { keys } = useKeys();
+  const router = useRouter();
   const [loggingOut, setLoggingOut] = useState(false);
 
-  const onLogout = async () => {
+  const performLogout = async () => {
     setLoggingOut(true);
     try {
       await logout();
@@ -24,12 +30,29 @@ export default function ProfileTab() {
     }
   };
 
+  const onLogout = async () => {
+    setLoggingOut(true);
+    // If storage cannot be read, warn anyway: the loss would be permanent.
+    const hasLinks = user ? await hasRecipientTokens(user.id).catch(() => true) : false;
+    if (!hasLinks) return performLogout();
+    setLoggingOut(false);
+    Alert.alert(
+      'Log out and remove saved links?',
+      'Recipient links saved on this phone will be permanently removed. Make sure you have sent any you still need.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Log out', style: 'destructive', onPress: () => void performLogout() },
+      ],
+    );
+  };
+
   return (
     <View style={styles.container}>
       <Text style={styles.title} accessibilityRole="header">
         Profile
       </Text>
       {user ? <Text style={styles.email}>{user.email}</Text> : null}
+      {keys?.kind === 'v2' ? <Button quiet label="Recovery key and passphrase" onPress={() => router.push('/(app)/security')} /> : null}
       <TouchableOpacity
         style={[styles.button, loggingOut && styles.buttonDisabled]}
         onPress={onLogout}

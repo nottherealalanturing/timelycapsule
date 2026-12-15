@@ -1,14 +1,17 @@
 import type { CompletedMediaPart, MediaItem } from '@tc/contracts';
 import { generateSalt, toBase64Url } from '@tc/crypto';
+import { RAW_KEY_OVERHEAD } from '@tc/crypto/v2';
 import { File } from 'expo-file-system';
 import { mediaApi } from './api-client';
+import { uploadPart } from './binary-transfer';
+import { NEUTRAL_NAME, neutralMime, type FileInfo } from './v2/letter';
 import type { PickedMedia } from './media-source';
 
 /**
  * E1.4.7 — media encryption + upload. This file is the mobile-native
  * counterpart of `apps/web/src/components/composer/v2/use-enclosures.ts`'s
- * `enclose()`: read the picked file's real bytes, encrypt them locally under
- * the capsule key, create a ticket, PUT each part, then complete. The
+ * `enclose()`: read the picked file's real bytes, create a ticket, encrypt
+ * them locally under the capsule key, PUT each part, then complete. The
  * sequence is deliberately identical to web's, part for part — the only
  * platform difference is *how* bytes are read from a local URI
  * (`File.bytes()`, expo-file-system's new SDK 57 API, vs web's
@@ -64,8 +67,18 @@ export function randomIdempotencyKey(): string {
   return toBase64Url(generateSalt());
 }
 
+/** Where the ticket, the encryption and the file's real description go. The account and guest flows differ only here. */
+export interface EncloseTarget {
+  createTicket: typeof mediaApi.createTicket;
+  complete: typeof mediaApi.complete;
+  encrypt: (mediaId: string, bytes: Uint8Array) => Promise<Uint8Array>;
+  /** The real name and type are content: they go inside the encrypted letter. */
+  describe: (mediaId: string, info: FileInfo) => void;
+}
+
 /**
- * Encrypts and uploads one picked/recorded file, start to finish.
+ * Encrypts and uploads one picked/recorded file, start to finish. The server
+ * gets a fixed name and only the broad kind of file.
  *
  * `ticketIdempotencyKey` is generated **once** by the caller when an item is
  * first enclosed, and passed back in unchanged on every retry of *this same
@@ -85,22 +98,22 @@ export async function encloseMedia(
   capsuleId: string,
   media: PickedMedia,
   ticketIdempotencyKey: string,
-  encryptForCapsule: (bytes: Uint8Array) => Promise<Uint8Array>,
+  target: EncloseTarget,
   onProgress: (progress: EncloseProgress) => void,
 ): Promise<MediaItem> {
   onProgress({ stage: 'encrypting', partsDone: 0, partsTotal: 1 });
 
-  // The only plaintext copy this pipeline ever holds — a local variable,
-  // never written to AsyncStorage/SecureStore/SQLite, never logged, and
-  // never referenced again after `encryptForCapsule` returns below.
+  // The only plaintext copy this pipeline holds: a local variable, never stored or logged.
   const plaintext = await new File(media.uri).bytes();
-  const encrypted = await encryptForCapsule(plaintext);
 
-  const ticket = await mediaApi.createTicket(
+  // The ticket comes first: the server's id for the file is bound into its encryption.
+  const ticket = await target.createTicket(
     capsuleId,
-    { name: media.name, mime: media.mimeType, sizeBytes: encrypted.length },
+    { name: NEUTRAL_NAME, mime: neutralMime(media.mimeType), sizeBytes: plaintext.length + RAW_KEY_OVERHEAD },
     ticketIdempotencyKey,
   );
+  const encrypted = await target.encrypt(ticket.mediaId, plaintext);
+  target.describe(ticket.mediaId, { name: media.name, mime: media.mimeType });
 
   onProgress({ stage: 'sending', partsDone: 0, partsTotal: ticket.parts.length, mediaId: ticket.mediaId });
 
@@ -108,27 +121,14 @@ export async function encloseMedia(
   for (const part of ticket.parts) {
     const start = (part.partNumber - 1) * PART_SIZE_BYTES;
     const end = Math.min(start + PART_SIZE_BYTES, encrypted.length);
-    // Matches web's own presigned-PUT call exactly: no headers at all — the
-    // URL is signed without a fixed Content-Type (`r2-adapter.ts`'s
-    // `UploadPartCommand`), so adding one here would only risk a signature
-    // mismatch for no benefit. React Native's `fetch` accepts a `Uint8Array`
-    // body directly (confirmed against `react-native/Libraries/Network/
-    // convertRequestBody.js`, not assumed) — no `Blob` wrapping needed.
-    const res = await fetch(part.url, { method: 'PUT', body: encrypted.slice(start, end) });
-    if (!res.ok) {
-      throw new Error(`Upload failed for part ${part.partNumber}: ${res.status}`);
-    }
-    const eTag = res.headers.get('etag');
-    if (!eTag) {
-      throw new Error(`Part ${part.partNumber} returned no ETag`);
-    }
+    const eTag = await uploadPart(part.url, encrypted.slice(start, end), part.partNumber);
     completedParts.push({ partNumber: part.partNumber, eTag });
     onProgress({ stage: 'sending', partsDone: completedParts.length, partsTotal: ticket.parts.length, mediaId: ticket.mediaId });
   }
 
   onProgress({ stage: 'finishing', partsDone: ticket.parts.length, partsTotal: ticket.parts.length, mediaId: ticket.mediaId });
 
-  const { media: completed } = await mediaApi.complete(
+  const { media: completed } = await target.complete(
     ticket.mediaId,
     {
       parts: completedParts,

@@ -26,8 +26,9 @@ export function PlaceGate({
   onSatisfied,
 }: {
   token: string;
-  name: string;
-  radiusM: number;
+  /** Absent once the capsule has opened: the API's refusal names the seal type only. */
+  name?: string;
+  radiusM?: number;
   onSatisfied: (gateToken: string) => void;
 }) {
   const [status, setStatus] = useState<Status>('idle');
@@ -66,7 +67,9 @@ export function PlaceGate({
   return (
     <View style={styles.container} accessible={false}>
       <Text style={styles.body}>
-        This capsule opens near &ldquo;{name}&rdquo; ({(radiusM / 1000).toFixed(1)} km radius).
+        {name && radiusM !== undefined
+          ? `This capsule opens near “${name}” (${(radiusM / 1000).toFixed(1)} km radius).`
+          : 'This capsule opens only near a particular place.'}
       </Text>
 
       {status === 'far' && distanceM !== null ? (

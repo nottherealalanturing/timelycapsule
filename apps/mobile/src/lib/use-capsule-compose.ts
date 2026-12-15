@@ -1,97 +1,61 @@
 import type { Capsule, Recipient } from '@tc/contracts';
-import { encryptBytes, generateCapsuleKey, wrapCapsuleKeyForOwner } from '@tc/crypto';
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { ApiClientError, capsulesApi } from './api-client';
-import { describeCapsulePatchFailure } from './api-error-copy';
-import { useAuth } from './auth-context';
 import {
-  decryptField,
-  emptyEnvelope,
-  encodeIvCiphertext,
-  encryptMediaForCapsule,
-  readEnvelope,
-  resolveCapsuleKey,
-  textToEnvelope,
-  type LetterEnvelope,
-} from './capsule-crypto';
+  buildSealedLetter,
+  encryptAttachment,
+  encryptLetter,
+  newCapsuleKey,
+  openCapsuleKey,
+  openOwnerLetter,
+  StaleDraftError,
+  type DraftPin,
+} from '@tc/crypto/v2';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { ApiClientError, capsulesApi, mediaApi } from './api-client';
+import { describeCapsulePatchFailure } from './api-error-copy';
+import { downloadBytes } from './binary-transfer';
+import { useKeys } from './keys-context';
+import { emptyEnvelope, readEnvelope, textToEnvelope, type LetterEnvelope } from './letter-envelope';
 import { deleteLocalDraft, loadLocalDraft, saveLocalDraft } from './local-draft-store';
-import { useMasterKey } from './master-key-context';
+import { readFiles, sealableLetter, storedDigest, type FileInfo, type LetterFiles } from './v2/letter';
+import { forgetPin, loadPin, savePin } from './v2/pins';
 
 export type ComposeState =
   | { status: 'loading' }
   | { status: 'error' }
-  | { status: 'ready'; capsule: Capsule; recipients: Recipient[]; envelope: LetterEnvelope };
+  /** An older account can read what it has and can write nothing. */
+  | { status: 'read-only' }
+  /** The server offers an older letter than this phone has seen. Nothing is saved until the person resolves it. */
+  | { status: 'stale' }
+  | { status: 'ready'; capsule: Capsule; recipients: Recipient[]; envelope: LetterEnvelope; files: LetterFiles };
 
 export type AutosaveStatus = 'idle' | 'pending' | 'saving' | 'saved' | 'error' | 'rejected';
 
 const AUTOSAVE_IDLE_MS = 3000;
 
 /**
- * Movement II — Compose (E1.4.3, local persistence added E1.4.4). Owns the
- * one thing Address deliberately never touches: the capsule key, and the
- * client-side encryption of the letter under it. Mirrors
- * `apps/web/src/lib/use-capsule-draft.ts`'s real bootstrap/autosave
- * behavior (traced directly, not assumed) rather than inventing a
- * different pipeline:
+ * Owns one draft's capsule key and letter, the same way `apps/web/src/lib/use-capsule-draft.ts` does: the key is made
+ * once per capsule and wrapped under the account key; every save is a new numbered version that names the one it
+ * replaces; this phone remembers the newest version it has seen and refuses an older one.
  *
- *  - **Capsule-key bootstrap** happens once, on this hook's mount: unwrap
- *    the existing key if `ownerKeyWrap` is already set (a capsule reopened
- *    after already having a key), or generate one and immediately `PATCH`
- *    its owner-wrap if not (first time Compose is ever opened for this
- *    capsule). Web bootstraps at its single container's mount regardless of
- *    which movement is showing; mobile's separate-screen architecture
- *    (established by E1.4.1) defers this exact same bootstrap until Compose
- *    itself mounts instead — a disclosed adaptation to the per-screen
- *    structure, not a product-semantics change: the end state (a valid,
- *    owner-wrapped capsule key existing before any content is encrypted)
- *    is identical either way, and Address never needs the key for anything.
- *  - **Content autosave is debounced ~3s**, matching web's own
- *    `AUTOSAVE_IDLE_MS`, and serializes overlapping saves by chaining behind
- *    whichever save is already in flight rather than firing a second
- *    overlapping request — the same race web's own `runAutosave` guards
- *    against (a slow save resolving after a newer one would otherwise
- *    silently revert fresher local edits with a stale server response).
- *  - **Local encrypted draft (E1.4.4)** is a bridge, not a second source of
- *    truth: every `setText` immediately (not debounced — the whole point is
- *    surviving an app kill *before* the 3s server debounce fires) encrypts
- *    the envelope under a device-local draft key (`local-draft-key.ts`,
- *    independent of the master key) and upserts one row per capsule in
- *    `expo-sqlite` (`local-draft-store.ts`). A successful server save
- *    deletes that row — it never accumulates as a permanent second copy of
- *    what the server already holds properly encrypted under the real
- *    master-key-wrapped capsule key. On mount, a local row (meaning a prior
- *    edit never got server-confirmed) wins over whatever the server last
- *    saved, and an immediate save is scheduled to reconcile them — this is
- *    the only "conflict" this product's single-writer model can produce,
- *    since nothing else here ever writes content concurrently. A row that
- *    fails to decrypt (wrong/rotated device key, corrupted write) is
- *    treated exactly like no row at all, never shown as ciphertext or
- *    partial content — see `loadLocalDraft`'s own `corrupted` status.
- *    Unlike web's plaintext `localStorage` mirror (a real, pre-existing,
- *    security-adjacent characteristic of web specifically, recorded not
- *    copied by the E1.4 readiness audit's §9), this is encrypted at rest.
- *  - **`contentDocEnc` is encoded as standard base64** via this file's
- *    sibling `encodeIvCiphertext` (not `@tc/crypto`'s base64url
- *    `toBase64Url`) — see that function's own header comment for why this
- *    is the canonical choice, not merely a tolerated one.
- *  - **Recipients are fetched alongside the capsule**, read-only, purely so
- *    the Compose screen can hold "who this is for" visible while writing —
- *    `apps/web/src/components/composer/v2/AddressHallmark.tsx`'s own stated
- *    reason ("nobody is writing into an abstraction"). This hook never
- *    mutates recipients; add/remove stays exclusively Address's job.
+ * Saves are debounced about 3 s and serialized. Every edit is also written, encrypted, to the phone at once, so the
+ * app being killed before a save loses nothing.
  */
 export function useCapsuleCompose(id: string): {
   state: ComposeState;
   retry: () => void;
+  acceptServerVersion: () => void;
   autosaveStatus: AutosaveStatus;
   saveMessage: string | null;
   setText: (text: string) => void;
+  setFile: (mediaId: string, info: FileInfo | null) => void;
   flush: () => Promise<void>;
-  /** Encrypts arbitrary bytes (media, E1.4.7) under this capsule's key — see `encryptMediaForCapsule`'s own header comment for the exact wire format. Throws if called before the capsule key has resolved (the media UI only ever mounts once `state.status === 'ready'`, so this is not reachable in practice). */
-  encryptForCapsule: (bytes: Uint8Array) => Promise<Uint8Array>;
+  /** Encrypts a file for this capsule. The server's id for it is bound into the result, so the ticket comes first. */
+  encryptForCapsule: (mediaId: string, bytes: Uint8Array) => Promise<Uint8Array>;
+  /** Writes the final letter, with the list of what is enclosed, and seals it. */
+  seal: (idempotencyKey: string) => Promise<Capsule>;
 } {
-  const { masterKey } = useMasterKey();
-  const { user } = useAuth();
+  const { keys } = useKeys();
+  const owner = keys?.kind === 'v2' ? keys : null;
   const [state, setState] = useState<ComposeState>({ status: 'loading' });
   const [attempt, setAttempt] = useState(0);
   const [autosaveStatus, setAutosaveStatus] = useState<AutosaveStatus>('idle');
@@ -99,56 +63,68 @@ export function useCapsuleCompose(id: string): {
 
   const capsuleKeyRef = useRef<Uint8Array | null>(null);
   const envelopeRef = useRef<LetterEnvelope>(emptyEnvelope());
+  const filesRef = useRef<LetterFiles>({});
+  /** The version the server holds, as far as this phone knows: what the next write replaces. */
+  const pinRef = useRef<DraftPin | null>(null);
+  const dirtyRef = useRef(0);
+  const savedRef = useRef(0);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const savePromiseRef = useRef<Promise<void> | null>(null);
-  const accountIdRef = useRef<string | null>(null);
 
   const retry = useCallback(() => {
     setState({ status: 'loading' });
     setAttempt((n) => n + 1);
   }, []);
 
+  const acceptServerVersion = useCallback(() => {
+    void Promise.all([forgetPin(id), deleteLocalDraft(id)]).finally(retry);
+  }, [id, retry]);
+
+  /** Encrypts and stores one version of the letter, naming the one it replaces. */
+  const writeLetter = useCallback(async (): Promise<Capsule> => {
+    const written = await encryptLetter(capsuleKeyRef.current!, id, sealableLetter(envelopeRef.current, filesRef.current), pinRef.current);
+    try {
+      const { capsule } = await capsulesApi.patch(id, {
+        contentDocEnc: written.contentDocEnc,
+        baseContentSha256: pinRef.current?.hash ?? null,
+      });
+      pinRef.current = written.pin;
+      await savePin(written.pin);
+      return capsule;
+    } catch (err) {
+      // The server may have stored this write and lost the reply.
+      if (err instanceof ApiClientError && err.code === 'stale_write') {
+        const { capsule } = await capsulesApi.get(id);
+        if (capsule.contentDocEnc && storedDigest(capsule.contentDocEnc) === written.pin.hash) {
+          pinRef.current = written.pin;
+          await savePin(written.pin);
+          return capsule;
+        }
+      }
+      throw err;
+    }
+  }, [id]);
+
   const runAutosave = useCallback((): Promise<void> => {
-    if (!capsuleKeyRef.current) return Promise.resolve();
-    // A save is already in flight — chain behind it instead of firing a
-    // second overlapping request; its own loop below re-checks for anything
-    // newer once it clears.
+    if (!capsuleKeyRef.current || dirtyRef.current === savedRef.current) return savePromiseRef.current ?? Promise.resolve();
     if (savePromiseRef.current) return savePromiseRef.current;
 
     const run = (async () => {
-      let rerun = true;
-      while (rerun) {
-        const toSend = envelopeRef.current;
+      while (dirtyRef.current !== savedRef.current) {
+        const sending = dirtyRef.current;
         setAutosaveStatus('saving');
         try {
-          const bytes = new TextEncoder().encode(JSON.stringify(toSend));
-          const { iv, ciphertext } = await encryptBytes(capsuleKeyRef.current!, bytes);
-          const contentDocEnc = encodeIvCiphertext(iv, ciphertext);
-
-          const { capsule } = await capsulesApi.patch(id, { contentDocEnc });
+          const capsule = await writeLetter();
+          savedRef.current = sending;
           setState((prev) => (prev.status === 'ready' ? { ...prev, capsule } : prev));
           setSaveMessage(null);
           setAutosaveStatus('saved');
-          // The server now has this content properly encrypted under the
-          // real capsule key — the local encrypted copy's entire reason to
-          // exist (bridging the gap this save just closed) is gone. Best
-          // effort: a failure here just leaves a now-redundant row to be
-          // cleaned up by the next successful save instead.
-          void deleteLocalDraft(id).catch(() => {});
-          // Something newer arrived while this request was in flight —
-          // encrypt and send it too, rather than dropping it.
-          rerun = envelopeRef.current !== toSend;
+          if (dirtyRef.current === sending) void deleteLocalDraft(id).catch(() => {});
         } catch (err) {
-          // A 4xx means the server understood and refused (e.g. the capsule
-          // was sealed elsewhere mid-edit) — retrying identical bytes cannot
-          // change that answer, matching web's own `saveRejection` handling.
+          // A 4xx will not change on retry, so it is stated rather than retried silently.
           setSaveMessage(describeCapsulePatchFailure(err));
-          if (err instanceof ApiClientError && err.status >= 400 && err.status < 500) {
-            setAutosaveStatus('rejected');
-          } else {
-            setAutosaveStatus('error');
-          }
-          rerun = false;
+          setAutosaveStatus(err instanceof ApiClientError && err.status >= 400 && err.status < 500 ? 'rejected' : 'error');
+          break;
         }
       }
       savePromiseRef.current = null;
@@ -156,112 +132,161 @@ export function useCapsuleCompose(id: string): {
 
     savePromiseRef.current = run;
     return run;
-  }, [id]);
+  }, [id, writeLetter]);
 
-  const scheduleAutosave = useCallback(() => {
+  const changed = useCallback(() => {
+    dirtyRef.current += 1;
+    setState((prev) => (prev.status === 'ready' ? { ...prev, envelope: envelopeRef.current, files: filesRef.current } : prev));
+    // A failure of the local copy must never interrupt typing.
+    if (owner) void saveLocalDraft(owner, id, { envelope: envelopeRef.current, files: filesRef.current }).catch(() => {});
     if (timerRef.current) clearTimeout(timerRef.current);
     setAutosaveStatus('pending');
-    timerRef.current = setTimeout(() => {
-      void runAutosave();
-    }, AUTOSAVE_IDLE_MS);
-  }, [runAutosave]);
+    timerRef.current = setTimeout(() => void runAutosave(), AUTOSAVE_IDLE_MS);
+  }, [id, owner, runAutosave]);
 
-  // --- Load + capsule-key bootstrap ---
   useEffect(() => {
-    if (!masterKey || !user) return;
-    const accountId = user.id;
-    accountIdRef.current = accountId;
+    if (!keys) return;
+    if (!owner) {
+      const timer = setTimeout(() => setState({ status: 'read-only' }), 0);
+      return () => clearTimeout(timer);
+    }
     let cancelled = false;
 
-    Promise.all([capsulesApi.get(id), capsulesApi.recipients(id)])
-      .then(async ([{ capsule }, { data: recipients }]) => {
-        if (cancelled) return;
+    (async () => {
+      const [{ capsule }, { data: recipients }, { data: media }] = await Promise.all([
+        capsulesApi.get(id),
+        capsulesApi.recipients(id),
+        capsulesApi.media(id),
+      ]);
+      if (cancelled) return;
 
-        let capsuleKey: Uint8Array;
-        let envelope: LetterEnvelope;
-        let current = capsule;
+      let current = capsule;
+      let capsuleKey: Uint8Array;
+      if (current.ownerKeyWrap) {
+        capsuleKey = await openCapsuleKey(owner, id, current.ownerKeyWrap);
+      } else {
+        const made = await newCapsuleKey(owner, id);
+        current = (await capsulesApi.patch(id, { ownerKeyWrap: made.ownerKeyWrap })).capsule;
+        capsuleKey = made.capsuleKey;
+      }
 
-        if (capsule.ownerKeyWrap) {
-          const keyResult = await resolveCapsuleKey(capsule.ownerKeyWrap, masterKey);
-          if (keyResult.status !== 'ok') throw new Error('capsule key could not be resolved');
-          capsuleKey = keyResult.capsuleKey;
-
-          if (capsule.contentDocEnc) {
-            const fieldResult = await decryptField(capsuleKey, capsule.contentDocEnc);
-            if (fieldResult.status !== 'ok') throw fieldResult.error;
-            envelope = readEnvelope(JSON.parse(new TextDecoder().decode(fieldResult.plaintext)));
-          } else {
-            envelope = emptyEnvelope();
-          }
-        } else {
-          capsuleKey = generateCapsuleKey();
-          const ownerKeyWrap = await wrapCapsuleKeyForOwner(capsuleKey, masterKey);
-          const { capsule: patched } = await capsulesApi.patch(id, { ownerKeyWrap });
-          current = patched;
-          envelope = emptyEnvelope();
+      let envelope = emptyEnvelope();
+      let files: LetterFiles = {};
+      let pin: DraftPin | null = null;
+      try {
+        const opened = await openOwnerLetter(
+          owner,
+          id,
+          { state: current.state, ownerKeyWrap: current.ownerKeyWrap!, contentDocEnc: current.contentDocEnc },
+          media
+            .filter((m) => m.status === 'ready' || m.status === 'released')
+            .map((m) => ({ id: m.id, released: m.status === 'released' })),
+          await loadPin(id),
+        );
+        pin = opened.pin;
+        if (pin) await savePin(pin);
+        if (opened.letter) {
+          envelope = readEnvelope(opened.letter);
+          files = readFiles(opened.letter);
         }
+      } catch (err) {
+        if (!(err instanceof StaleDraftError)) throw err;
+        if (!cancelled) setState({ status: 'stale' });
+        return;
+      }
 
-        // A local row surviving from a prior edit means that edit was never
-        // server-confirmed (the app was killed, or the save failed/was
-        // still pending) — it is strictly newer than whatever the server
-        // just returned, by construction (nothing else here writes
-        // content), so it wins. `resync` schedules an immediate save below
-        // once state is set, reconciling the two.
-        let resync = false;
-        try {
-          const local = await loadLocalDraft(accountId, id);
-          if (!cancelled && local.status === 'found') {
-            envelope = local.envelope;
-            resync = true;
-          }
-        } catch {
-          // Local lookup is a resilience feature, not a hard dependency —
-          // a failure here (e.g. SQLite unavailable) falls back to
-          // whatever the server already returned, silently.
+      // A local row is an edit the server never confirmed, so it is newer than what the server just returned.
+      let unsent = false;
+      try {
+        const local = await loadLocalDraft(owner, id);
+        if (local.status === 'found') {
+          envelope = local.draft.envelope;
+          files = { ...files, ...local.draft.files };
+          unsent = true;
         }
+      } catch {
+        // The local copy is a safety net, not a requirement.
+      }
 
-        if (cancelled) return;
-        capsuleKeyRef.current = capsuleKey;
-        envelopeRef.current = envelope;
-        setState({ status: 'ready', capsule: current, recipients, envelope });
-        if (resync) scheduleAutosave();
-      })
-      .catch(() => {
-        if (!cancelled) setState({ status: 'error' });
-      });
+      if (cancelled) return;
+      capsuleKeyRef.current = capsuleKey;
+      envelopeRef.current = envelope;
+      filesRef.current = files;
+      pinRef.current = pin;
+      dirtyRef.current = 0;
+      savedRef.current = 0;
+      setState({ status: 'ready', capsule: current, recipients, envelope, files });
+      if (unsent) changed();
+    })().catch(() => {
+      if (!cancelled) setState({ status: 'error' });
+    });
 
     return () => {
       cancelled = true;
     };
-  }, [id, masterKey, user, attempt, scheduleAutosave]);
+  }, [id, keys, owner, attempt, changed]);
 
   const setText = useCallback(
     (text: string) => {
-      const envelope = textToEnvelope(text, envelopeRef.current.writtenAt);
-      envelopeRef.current = envelope;
-      setState((prev) => (prev.status === 'ready' ? { ...prev, envelope } : prev));
-      // Immediate, not debounced — this is the local safety net for the
-      // window before the server debounce below ever fires. Fire-and-forget:
-      // a local-persistence failure must never block typing or surface as a
-      // user-facing error (see local-draft-store.ts's header comment).
-      const accountId = accountIdRef.current;
-      if (accountId) void saveLocalDraft(accountId, id, envelope).catch(() => {});
-      scheduleAutosave();
+      envelopeRef.current = textToEnvelope(text, envelopeRef.current.writtenAt);
+      changed();
     },
-    [id, scheduleAutosave],
+    [changed],
+  );
+
+  const setFile = useCallback(
+    (mediaId: string, info: FileInfo | null) => {
+      const next = { ...filesRef.current };
+      if (info) next[mediaId] = info;
+      else delete next[mediaId];
+      filesRef.current = next;
+      changed();
+    },
+    [changed],
   );
 
   const flush = useCallback(async () => {
     if (timerRef.current) clearTimeout(timerRef.current);
+    await savePromiseRef.current;
     await runAutosave();
   }, [runAutosave]);
 
-  const encryptForCapsule = useCallback(async (bytes: Uint8Array) => {
-    if (!capsuleKeyRef.current) {
-      throw new Error('Capsule key not ready yet');
-    }
-    return encryptMediaForCapsule(capsuleKeyRef.current, bytes);
-  }, []);
+  const encryptForCapsule = useCallback(
+    async (mediaId: string, bytes: Uint8Array) => {
+      if (!capsuleKeyRef.current) throw new Error('Capsule key not ready yet');
+      return (await encryptAttachment(capsuleKeyRef.current, id, bytes, mediaId)).blob;
+    },
+    [id],
+  );
 
-  return { state, retry, autosaveStatus, saveMessage, setText, flush, encryptForCapsule };
+  const seal = useCallback(
+    async (idempotencyKey: string) => {
+      await flush();
+      if (!capsuleKeyRef.current || dirtyRef.current !== savedRef.current) {
+        throw new ApiClientError('upload_incomplete', 'Your last changes are not saved yet. Try again in a moment.', 409);
+      }
+      const { data: media } = await capsulesApi.media(id);
+      if (media.some((m) => m.status !== 'ready')) {
+        throw new ApiClientError('upload_incomplete', 'Media is still uploading or processing', 409);
+      }
+      // Every stored file is fetched, opened and hashed, so the list inside the letter is of what is really there.
+      const final = await buildSealedLetter(
+        capsuleKeyRef.current,
+        id,
+        sealableLetter(envelopeRef.current, filesRef.current),
+        [...media].sort((a, b) => a.position - b.position).map((m) => m.id),
+        async (mediaId) => downloadBytes((await mediaApi.view(mediaId)).url),
+        pinRef.current,
+      );
+      await capsulesApi.patch(id, { contentDocEnc: final.contentDocEnc, baseContentSha256: pinRef.current?.hash ?? null });
+      pinRef.current = final.pin;
+      await savePin(final.pin);
+      const { capsule } = await capsulesApi.seal(id, final.pin.hash, idempotencyKey);
+      void deleteLocalDraft(id).catch(() => {});
+      return capsule;
+    },
+    [id, flush],
+  );
+
+  return { state, retry, acceptServerVersion, autosaveStatus, saveMessage, setText, setFile, flush, encryptForCapsule, seal };
 }

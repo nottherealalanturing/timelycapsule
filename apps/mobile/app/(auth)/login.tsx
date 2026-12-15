@@ -1,14 +1,14 @@
 import { useRouter } from 'expo-router';
 import { useState } from 'react';
 import { ActivityIndicator, KeyboardAvoidingView, Platform, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { Button } from '../../src/components/form';
 import { ApiClientError } from '../../src/lib/api-client';
 import { useAuth } from '../../src/lib/auth-context';
-import { useMasterKey } from '../../src/lib/master-key-context';
 import { colors, radius, space } from '../../src/lib/tokens';
 
 /**
- * Real login screen: authenticates, then (via useAuth().login) unwraps the
- * master key inline with the same password. Error messages are
+ * Real login screen: authenticates. An older account's key is unwrapped with the
+ * same password; otherwise the key screen takes over. Error messages are
  * intentionally generic about *why* auth failed (never "wrong password" vs
  * "no such account" — that's a user-enumeration leak the API itself
  * doesn't distinguish either) and never mention Argon2id, AES-GCM, wraps,
@@ -16,13 +16,11 @@ import { colors, radius, space } from '../../src/lib/tokens';
  */
 export default function LoginScreen() {
   const { login } = useAuth();
-  const { masterKey } = useMasterKey();
   const router = useRouter();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [keyWarning, setKeyWarning] = useState(false);
 
   const canSubmit = email.trim().length > 0 && password.length > 0 && !submitting;
 
@@ -30,17 +28,8 @@ export default function LoginScreen() {
     if (!canSubmit) return;
     setSubmitting(true);
     setError(null);
-    setKeyWarning(false);
     try {
-      const loggedInUser = await login({ email: email.trim(), password });
-      if (loggedInUser.masterKeyWrap && !masterKey) {
-        // Auth succeeded but the inline unwrap didn't produce a key (see
-        // auth-context.tsx's login()) — surfacing this rather than
-        // silently landing the user in a shell that can't decrypt
-        // anything. Doesn't block navigation: the authenticated shell's
-        // own MasterKeyGate is what actually re-prompts.
-        setKeyWarning(true);
-      }
+      await login({ email: email.trim(), password });
       router.replace('/(app)/(tabs)/home');
     } catch (err) {
       if (err instanceof ApiClientError && err.code === 'network_error') {
@@ -98,12 +87,6 @@ export default function LoginScreen() {
           </Text>
         ) : null}
 
-        {keyWarning ? (
-          <Text style={styles.warning} accessibilityLiveRegion="polite">
-            You&rsquo;re logged in, but your encryption key couldn&rsquo;t be unlocked. Some content may be unavailable.
-          </Text>
-        ) : null}
-
         <TouchableOpacity
           style={[styles.button, !canSubmit && styles.buttonDisabled]}
           onPress={onSubmit}
@@ -114,6 +97,8 @@ export default function LoginScreen() {
         >
           {submitting ? <ActivityIndicator color={colors.onAccent} /> : <Text style={styles.buttonText}>Log in</Text>}
         </TouchableOpacity>
+        <Button quiet label="Create an account" onPress={() => router.push('/(auth)/signup')} />
+        <Button quiet label="Write without an account" onPress={() => router.push('/write')} />
       </View>
     </KeyboardAvoidingView>
   );
@@ -151,10 +136,6 @@ const styles = StyleSheet.create({
   },
   error: {
     color: colors.danger,
-    fontSize: 14,
-  },
-  warning: {
-    color: colors.brass,
     fontSize: 14,
   },
   button: {

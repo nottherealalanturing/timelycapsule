@@ -19,8 +19,8 @@ vi.mock('expo-secure-store', () => ({
   }),
 }));
 
-const { capsulesApi, recipientsApi, receivedApi, notificationsApi, mediaApi, revealApi, ApiClientError } = await import('./api-client');
-const { setTokens } = await import('./token-store');
+const { authApi, capsulesApi, recipientsApi, receivedApi, notificationsApi, mediaApi, revealApi, ApiClientError } = await import('./api-client');
+const { getTokens, setTokens } = await import('./token-store');
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(status === 204 ? null : JSON.stringify(body), {
@@ -187,20 +187,21 @@ describe('api-client.ts — capsule domain', () => {
   });
 
   describe('capsulesApi.seal (E1.4.8)', () => {
-    it('POSTs to the exact seal endpoint with no body at all', async () => {
+    it('POSTs to the exact seal endpoint, naming the letter by its hash', async () => {
       const sealed = { ...capsule, state: 'sealed' as const };
       vi.mocked(fetch).mockResolvedValue(jsonResponse({ capsule: sealed }));
-      await capsulesApi.seal(capsule.id, 'idem-key-1');
+      await capsulesApi.seal(capsule.id, 'hash-1', 'idem-key-1');
 
       const [url, init] = vi.mocked(fetch).mock.calls[0]!;
       expect(url).toBe(`http://localhost:4001/v1/capsules/${capsule.id}/seal`);
       expect((init as RequestInit).method).toBe('POST');
-      expect((init as RequestInit).body).toBeUndefined();
+      expect(JSON.parse((init as RequestInit).body as string)).toEqual({ baseContentSha256: 'hash-1' });
+      expect((init as RequestInit).headers).toMatchObject({ 'TC-Protocol': '2' });
     });
 
     it('sends the given idempotency key as the Idempotency-Key header', async () => {
       vi.mocked(fetch).mockResolvedValue(jsonResponse({ capsule }));
-      await capsulesApi.seal(capsule.id, 'stable-key-abc');
+      await capsulesApi.seal(capsule.id, 'hash-1', 'stable-key-abc');
 
       const [, init] = vi.mocked(fetch).mock.calls[0]!;
       const headers = (init as RequestInit).headers as Record<string, string>;
@@ -210,7 +211,7 @@ describe('api-client.ts — capsule domain', () => {
     it('returns the sealed capsule on success', async () => {
       const sealed = { ...capsule, state: 'sealed' as const, sealedAt: '2026-06-01T00:00:00.000Z' };
       vi.mocked(fetch).mockResolvedValue(jsonResponse({ capsule: sealed }));
-      const result = await capsulesApi.seal(capsule.id, 'idem-key-1');
+      const result = await capsulesApi.seal(capsule.id, 'hash-1', 'idem-key-1');
       expect(result.capsule.state).toBe('sealed');
       expect(result.capsule.sealedAt).toBe('2026-06-01T00:00:00.000Z');
     });
@@ -219,14 +220,14 @@ describe('api-client.ts — capsule domain', () => {
       vi.mocked(fetch).mockResolvedValue(
         jsonResponse({ error: { code: 'capsule_sealed', message: 'This capsule is already sealed.', requestId: 'x' } }, 409),
       );
-      await expect(capsulesApi.seal(capsule.id, 'idem-key-1')).rejects.toMatchObject({ code: 'capsule_sealed', status: 409 });
+      await expect(capsulesApi.seal(capsule.id, 'hash-1', 'idem-key-1')).rejects.toMatchObject({ code: 'capsule_sealed', status: 409 });
     });
 
     it('propagates upload_incomplete (a media row not yet ready) as ApiClientError', async () => {
       vi.mocked(fetch).mockResolvedValue(
         jsonResponse({ error: { code: 'upload_incomplete', message: 'Media is still uploading or processing', requestId: 'x' } }, 409),
       );
-      await expect(capsulesApi.seal(capsule.id, 'idem-key-1')).rejects.toMatchObject({ code: 'upload_incomplete', status: 409 });
+      await expect(capsulesApi.seal(capsule.id, 'hash-1', 'idem-key-1')).rejects.toMatchObject({ code: 'upload_incomplete', status: 409 });
     });
   });
 
@@ -399,5 +400,39 @@ describe('api-client.ts — capsule domain', () => {
       vi.mocked(fetch).mockResolvedValue(jsonResponse({ error: { code: 'rate_limited', message: 'slow down' } }, 429));
       await expect(revealApi.get('raw-token')).rejects.toMatchObject({ status: 429 });
     });
+  });
+
+  describe('recipientsApi.announce', () => {
+    it('asks for a notice to the recipient and sends no link or key', async () => {
+      vi.mocked(fetch).mockResolvedValue(jsonResponse({}, 202));
+      await recipientsApi.announce('cap-1', 'rec-1');
+      const [url, init] = vi.mocked(fetch).mock.calls[0]!;
+      expect(String(url)).toMatch(/\/capsules\/cap-1\/recipients\/rec-1\/announce$/);
+      expect((init as RequestInit).method).toBe('POST');
+      expect(String((init as RequestInit).body ?? '')).not.toMatch(/link|#|k2=/);
+    });
+  });
+
+  describe('error details', () => {
+    it('carries the envelope details, so a gated reveal can say which seal is unmet', async () => {
+      vi.mocked(fetch).mockResolvedValue(
+        jsonResponse({ error: { code: 'seal_not_satisfied', message: 'no', details: { sealType: 'identity' } } }, 403),
+      );
+      await expect(revealApi.get('tok')).rejects.toMatchObject({ code: 'seal_not_satisfied', status: 403, details: { sealType: 'identity' } });
+    });
+  });
+
+  it.each([
+    ['no connection', () => Promise.reject(new TypeError('offline'))],
+    ['a server fault', () => Promise.resolve(jsonResponse({}, 503))],
+  ])('keeps the session when the refresh gets %s', async (_name, refresh) => {
+    await setTokens({ accessToken: 'a1', refreshToken: 'r1' });
+    vi.mocked(fetch).mockImplementation((url) =>
+      String(url).endsWith('/auth/refresh')
+        ? refresh()
+        : Promise.resolve(jsonResponse({ error: { code: 'unauthorized', message: 'expired', requestId: 'x' } }, 401)),
+    );
+    await expect(authApi.getMe()).rejects.toMatchObject({ status: 0 });
+    expect(await getTokens()).toEqual({ accessToken: 'a1', refreshToken: 'r1' });
   });
 });

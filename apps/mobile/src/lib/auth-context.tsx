@@ -1,8 +1,10 @@
 import type { User } from '@tc/contracts';
+import { unwrapMasterKeyWithPassword } from '@tc/crypto';
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { ApiClientError, authApi } from './api-client';
 import { deleteAllLocalDraftsForAccount } from './local-draft-store';
-import { useMasterKey } from './master-key-context';
+import { useKeys } from './keys-context';
+import { clearRecipientTokens } from './recipient-token-store';
 import { clearTokens, getTokens, setTokens } from './token-store';
 
 /**
@@ -21,12 +23,9 @@ import { clearTokens, getTokens, setTokens } from './token-store';
  *     because the SecureStore read itself is genuinely async, not to dodge
  *     a setState-in-effect lint rule.
  *
- * Login still does inline master-key unwrap right after authentication,
- * exactly like web (see auth-context.tsx:136-155 on web) — confirmed by
- * reading web's actual implementation, not assumed. A wrong password would
- * already have failed authApi.login() itself; if the unwrap after a
- * *successful* login still fails (e.g. a corrupted wrap), login proceeds
- * anyway and clearMasterKey() runs — same behavior as web.
+ * The password only signs in. An account on the current format opens its keys with a
+ * device passphrase or recovery key (`KeyGate`). An older account's key was protected
+ * by its password, so it is opened here, for reading only, as the website does.
  */
 export type AuthState = 'unknown' | 'authenticated' | 'unauthenticated';
 
@@ -34,6 +33,9 @@ interface AuthContextValue {
   authState: AuthState;
   user: User | null;
   login: (input: { email: string; password: string }) => Promise<User>;
+  /** A new account on the current format. Its keys are set up next, by `KeyGate`. */
+  signup: (input: { email: string; password: string; displayName: string }) => Promise<User>;
+  setUser: (user: User) => void;
   logout: () => Promise<void>;
   refreshUser: () => Promise<void>;
 }
@@ -43,7 +45,7 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [authState, setAuthState] = useState<AuthState>('unknown');
   const [user, setUser] = useState<User | null>(null);
-  const { clearMasterKey, unlockWithPassword } = useMasterKey();
+  const { setKeys, clearKeys } = useKeys();
   const hydrated = useRef(false);
 
   useEffect(() => {
@@ -59,12 +61,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         const { user: me } = await authApi.getMe();
         setUser(me);
         setAuthState('authenticated');
-      } catch {
-        // Session tokens present but no longer valid (expired refresh
-        // token, revoked session, server-side logout elsewhere) — same
-        // "clear and treat as logged out" behavior as web's getMe failure
-        // handler.
-        await clearTokens();
+      } catch (err) {
+        // Only a refusal ends the session. With no answer the tokens stay, so the next start restores it.
+        if (err instanceof ApiClientError && err.status === 401) await clearTokens();
         setAuthState('unauthenticated');
       }
     })();
@@ -76,16 +75,30 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       await setTokens(tokens);
       setUser(loggedInUser);
       setAuthState('authenticated');
-      if (loggedInUser.masterKeyWrap) {
+      clearKeys();
+      if (loggedInUser.masterKeyWrap && (loggedInUser.cryptoVersion ?? 'legacy') === 'legacy') {
         try {
-          await unlockWithPassword(loggedInUser.masterKeyWrap, input.password);
+          const masterKey = await unwrapMasterKeyWithPassword(loggedInUser.masterKeyWrap, input.password);
+          setKeys({ kind: 'legacy', userId: loggedInUser.id, masterKey });
         } catch {
-          clearMasterKey();
+          // Signed in; `KeyGate` asks again.
         }
       }
       return loggedInUser;
     },
-    [unlockWithPassword, clearMasterKey],
+    [setKeys, clearKeys],
+  );
+
+  const signup = useCallback(
+    async (input: { email: string; password: string; displayName: string }) => {
+      const { user: created, tokens } = await authApi.signup(input);
+      await setTokens(tokens);
+      clearKeys();
+      setUser(created);
+      setAuthState('authenticated');
+      return created;
+    },
+    [clearKeys],
   );
 
   const logout = useCallback(async () => {
@@ -105,14 +118,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     } finally {
       await clearTokens();
       setUser(null);
-      clearMasterKey();
+      clearKeys();
       setAuthState('unauthenticated');
       // Best effort, same reasoning as above: a failure here must not
       // block logout itself. The device draft-encryption key is
       // deliberately left untouched — see local-draft-key.ts.
       if (accountId) void deleteAllLocalDraftsForAccount(accountId).catch(() => {});
+      if (accountId) void clearRecipientTokens(accountId).catch(() => {});
     }
-  }, [clearMasterKey, user]);
+  }, [clearKeys, user]);
 
   const refreshUser = useCallback(async () => {
     try {
@@ -128,15 +142,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         const accountId = user?.id;
         await clearTokens();
         setUser(null);
-        clearMasterKey();
+        clearKeys();
         setAuthState('unauthenticated');
         if (accountId) void deleteAllLocalDraftsForAccount(accountId).catch(() => {});
+        if (accountId) void clearRecipientTokens(accountId).catch(() => {});
       }
     }
-  }, [clearMasterKey, user]);
+  }, [clearKeys, user]);
 
   return (
-    <AuthContext.Provider value={{ authState, user, login, logout, refreshUser }}>{children}</AuthContext.Provider>
+    <AuthContext.Provider value={{ authState, user, login, signup, setUser, logout, refreshUser }}>{children}</AuthContext.Provider>
   );
 }
 

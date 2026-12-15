@@ -3,6 +3,15 @@ import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { ApiClientError, revealApi } from '../lib/api-client';
 import { colors, fontSize, fontWeight, space } from '../lib/tokens';
 
+/** What to say when the server did not accept a request, so only a rejected code is called wrong. */
+function failureMessage(err: unknown, fallback: string): string {
+  if (!(err instanceof ApiClientError)) return fallback;
+  if (err.code === 'invalid_or_expired_code') return 'Wrong code — check your email and try again.';
+  if (err.status === 429) return 'Too many attempts. Wait a few minutes, then try again.';
+  if (err.status === 0) return 'Could not reach the server. Check your connection and try again.';
+  return fallback;
+}
+
 /**
  * Identity Seal gate — mobile port of `apps/web/src/components/reveal/
  * IdentityGate.tsx`. Real OTP round-trip against the existing backend
@@ -28,8 +37,8 @@ export function IdentityGate({ token, onSatisfied }: { token: string; onSatisfie
     try {
       await revealApi.requestIdentityCode(token);
       setSent(true);
-    } catch {
-      setError('Could not send a code. Try again.');
+    } catch (err) {
+      setError(failureMessage(err, 'Could not send a code. Try again.'));
     } finally {
       setSending(false);
     }
@@ -43,7 +52,7 @@ export function IdentityGate({ token, onSatisfied }: { token: string; onSatisfie
       onSatisfied(gateToken);
     } catch (err) {
       setCode('');
-      setError(err instanceof ApiClientError ? 'Wrong code — check your email and try again.' : 'Something went wrong.');
+      setError(failureMessage(err, 'Something went wrong. Try again.'));
     } finally {
       setVerifying(false);
     }

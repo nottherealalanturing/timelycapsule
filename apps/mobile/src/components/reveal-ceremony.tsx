@@ -1,8 +1,8 @@
 import type { RevealMedia } from '@tc/contracts';
 import { useEffect, useRef } from 'react';
-import { AccessibilityInfo, findNodeHandle, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { envelopeText, type LetterEnvelope } from '../lib/capsule-crypto';
-import { decryptEnclosure } from '../lib/enclosure-media';
+import { AccessibilityInfo, findNodeHandle, Pressable, StyleSheet, Text, View } from 'react-native';
+import { envelopeText, type LetterEnvelope } from '../lib/letter-envelope';
+import type { LetterFiles } from '../lib/v2/letter';
 import { segment, useReducedMotion, useTransit } from '../lib/reveal-transit';
 import { colors, fontSize, fontWeight, space } from '../lib/tokens';
 import { EnclosureViewer } from './enclosure-viewer';
@@ -28,14 +28,18 @@ export function RevealCeremony({
   senderName,
   envelope,
   media,
-  capsuleKey,
+  files,
+  openFile,
   alreadyOpened,
 }: {
   publicId: string;
   senderName: string;
   envelope: LetterEnvelope;
   media: RevealMedia[];
-  capsuleKey: Uint8Array;
+  /** The names and types the letter gives its files. */
+  files: LetterFiles;
+  /** Downloads and opens one file, checked against what was sealed. */
+  openFile: (item: RevealMedia) => Promise<Uint8Array>;
   alreadyOpened: boolean;
 }) {
   const { known: motionKnown, reduced } = useReducedMotion();
@@ -75,10 +79,10 @@ export function RevealCeremony({
 
   if (alreadyOpened) {
     return (
-      <ScrollView contentContainerStyle={styles.container}>
+      <View style={styles.container}>
         <Frame publicId={publicId} label="Opened" />
-        <Record senderName={senderName} paragraphs={paragraphs} headingRef={headingRef} progress={1} media={media} capsuleKey={capsuleKey} />
-      </ScrollView>
+        <Record senderName={senderName} paragraphs={paragraphs} headingRef={headingRef} progress={1} media={media} files={files} openFile={openFile} />
+      </View>
     );
   }
 
@@ -86,7 +90,7 @@ export function RevealCeremony({
   const instrumentVisible = transit.elapsedMs < transit.marks.recedeEnd;
 
   return (
-    <ScrollView contentContainerStyle={styles.container}>
+    <View style={styles.container}>
       {!transit.done ? (
         <Pressable
           onPress={transit.skip}
@@ -128,9 +132,9 @@ export function RevealCeremony({
       ) : null}
 
       {recordPresent ? (
-        <Record senderName={senderName} paragraphs={paragraphs} headingRef={headingRef} progress={letterProgress} media={media} capsuleKey={capsuleKey} />
+        <Record senderName={senderName} paragraphs={paragraphs} headingRef={headingRef} progress={letterProgress} media={media} files={files} openFile={openFile} />
       ) : null}
-    </ScrollView>
+    </View>
   );
 }
 
@@ -156,14 +160,16 @@ function Record({
   headingRef,
   progress,
   media,
-  capsuleKey,
+  files,
+  openFile,
 }: {
   senderName: string;
   paragraphs: string[];
   headingRef: React.RefObject<View | null>;
   progress: number;
   media: RevealMedia[];
-  capsuleKey: Uint8Array;
+  files: LetterFiles;
+  openFile: (item: RevealMedia) => Promise<Uint8Array>;
 }) {
   return (
     <View style={styles.record}>
@@ -182,20 +188,21 @@ function Record({
 
       {media.length > 0 ? (
         <View style={styles.mediaSection}>
-          {media.map((item) => (
-            <EnclosureViewer
-              key={item.id}
-              enclosure={item}
-              load={() => {
-                // Unreachable while `released` is true (the viewer offers no
-                // "Open" for it), but `viewUrl` is genuinely nullable — a
-                // thrown error here is a better answer than passing `null`
-                // into the decrypt path, matching web's own identical guard.
-                if (!item.viewUrl) throw new Error('This enclosure was released from storage');
-                return decryptEnclosure(item.viewUrl, capsuleKey);
-              }}
-            />
-          ))}
+          {media.map((item) => {
+            const info = files[item.id];
+            return (
+              <EnclosureViewer
+                key={item.id}
+                enclosure={{
+                  ...item,
+                  mime: info?.mime ?? item.mime,
+                  originalName: info?.name ?? item.originalName,
+                  caption: info ? (info.caption ?? null) : item.caption,
+                }}
+                load={() => openFile(item)}
+              />
+            );
+          })}
         </View>
       ) : null}
     </View>
@@ -203,7 +210,7 @@ function Record({
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, padding: space[6], gap: space[8] },
+  container: { gap: space[8] },
   tapCatcher: { flex: 1 },
   header: {
     flexDirection: 'row',

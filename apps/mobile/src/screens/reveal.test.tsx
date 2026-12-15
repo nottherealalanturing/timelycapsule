@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { RevealMedia, RevealResponse } from '@tc/contracts';
-import { encodeCapsuleKeyForLink, encryptBytes, generateMasterKey, wrapCapsuleKeyWithPassphrase } from '@tc/crypto';
+import { encodeCapsuleKeyForLink, encryptBytes, generateMasterKey, wrapCapsuleKeyWithPassphrase, toBase64Url } from '@tc/crypto';
 import { act } from 'react';
 import { Text } from 'react-native';
 import TestRenderer from 'react-test-renderer';
@@ -91,16 +91,23 @@ vi.mock('../lib/api-client', () => ({
     placeCheck: (...args: unknown[]) => placeCheck(...args),
     remind: (...args: unknown[]) => remind(...args),
     confirmRead: (...args: unknown[]) => confirmRead(...args),
+    listReplies: async () => ({ data: [] }),
+    reply: vi.fn(),
   },
   ApiClientError: class ApiClientError extends Error {
     constructor(
       public code: string,
       message: string,
       public status: number,
+      public details?: unknown,
     ) {
       super(message);
     }
   },
+}));
+
+vi.mock('../lib/binary-transfer', () => ({
+  downloadBytes: async (url: string) => new Uint8Array(await (await fetch(url)).arrayBuffer()),
 }));
 
 const requestForegroundPermissionsAsync = vi.fn();
@@ -166,16 +173,6 @@ async function settleUntil(done: () => boolean, timeoutMs = 3000) {
   });
 }
 
-/** Like settleUntil, but leaves act() between polls so the screen's updates are committed and can be seen. */
-async function waitUntil(done: () => boolean, timeoutMs: number) {
-  const start = Date.now();
-  while (!done() && Date.now() - start < timeoutMs) {
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 50));
-    });
-  }
-}
-
 function lockedFixture(overrides: Partial<Extract<RevealResponse, { status: 'locked' }>> = {}): RevealResponse {
   return {
     status: 'locked',
@@ -217,8 +214,14 @@ function unlockedFixture(overrides: Partial<Extract<RevealResponse, { status: 'u
 }
 
 /** Real `@tc/crypto` — the same wire format `capsule-crypto.ts`'s `encodeIvCiphertext` produces. */
+function encodeIvCiphertext(iv: Uint8Array, ciphertext: Uint8Array): string {
+  const combined = new Uint8Array(iv.length + ciphertext.length);
+  combined.set(iv, 0);
+  combined.set(ciphertext, iv.length);
+  return toBase64Url(combined);
+}
+
 async function encryptEnvelope(capsuleKey: Uint8Array, doc: unknown): Promise<string> {
-  const { encodeIvCiphertext } = await import('../lib/capsule-crypto');
   const plaintext = new TextEncoder().encode(JSON.stringify(doc));
   const { iv, ciphertext } = await encryptBytes(capsuleKey, plaintext);
   return encodeIvCiphertext(iv, ciphertext);
@@ -294,6 +297,19 @@ describe('reveal screen — top-level states', () => {
     const instance = renderScreen();
     await flush();
     expect(texts(instance)).toContain('No capsule at this link.');
+  });
+
+  it.each([
+    ['no connection', 0],
+    ['a server fault', 503],
+  ])('offers a retry, not "no capsule", on %s', async (_name, status) => {
+    const { ApiClientError } = await import('../lib/api-client');
+    get.mockRejectedValue(new ApiClientError('internal_error', 'no answer', status));
+    const instance = renderScreen();
+    await flush();
+    const shown = texts(instance).join(' ');
+    expect(shown).toContain('We couldn’t reach TimelyCapsule.');
+    expect(shown).not.toContain('No capsule at this link.');
   });
 
   it('distinguishes a 429 as rate-limited, with a retry control', async () => {
@@ -440,6 +456,213 @@ describe('Identity Seal gate', () => {
   });
 });
 
+describe('a locked capsule at and after its release time', () => {
+  const advance = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+
+  it('does not ask again, or show anything inside, before the release time', async () => {
+    vi.useFakeTimers();
+    get.mockResolvedValue(lockedFixture({ unlockAt: new Date(Date.now() + 3_600_000).toISOString() }));
+    const instance = renderScreen();
+    await advance(60_000);
+
+    expect(get).toHaveBeenCalledTimes(1);
+    expect(confirmRead).not.toHaveBeenCalled();
+    expect(texts(instance).join(' ')).toContain('sealed this for you');
+  });
+
+  it('keeps checking until the scheduler has unlocked it, without blanking the waiting screen', async () => {
+    vi.useFakeTimers();
+    mockOpenedUrl = `timelycapsule://c/test-token#${encodeCapsuleKeyForLink(generateMasterKey())}`;
+    const unlockAt = new Date(Date.now() + 5_000).toISOString();
+    get.mockResolvedValue(lockedFixture({ unlockAt }));
+    const instance = renderScreen();
+    await advance(0);
+
+    await advance(7_000); // first check, just after the release time: still locked
+    expect(get).toHaveBeenCalledTimes(2);
+
+    const { ApiClientError } = await import('../lib/api-client');
+    get.mockRejectedValueOnce(new ApiClientError('network_error', 'offline', 0));
+    await advance(10_000); // a check that cannot reach the server changes nothing
+    expect(texts(instance).join(' ')).toContain('sealed this for you');
+    expect(texts(instance).join(' ')).not.toContain('No capsule at this link.');
+
+    get.mockResolvedValue(unlockedFixture({ alreadyOpened: true }));
+    await advance(10_000);
+    await advance(100);
+    expect(texts(instance).join(' ')).toContain('wrote to you.');
+
+    const calls = get.mock.calls.length;
+    await advance(60_000);
+    expect(get).toHaveBeenCalledTimes(calls); // stops once open
+  });
+
+  it('keeps checking a capsule that was already due when the link was opened', async () => {
+    vi.useFakeTimers();
+    get.mockResolvedValue(lockedFixture({ unlockAt: new Date(Date.now() - 1_000).toISOString() }));
+    renderScreen();
+    await advance(0);
+    await advance(10_000);
+    expect(get).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('opened capsules behind a gate (403 seal_not_satisfied)', () => {
+  async function refusal(sealType: string) {
+    const { ApiClientError } = await import('../lib/api-client');
+    return new ApiClientError('seal_not_satisfied', 'not yet', 403, { sealType });
+  }
+
+  async function press(instance: TestRenderer.ReactTestRenderer, label: string) {
+    await act(async () => {
+      instance.root.findByProps({ accessibilityLabel: label }).props.onPress();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+  }
+
+  async function enterCode(instance: TestRenderer.ReactTestRenderer) {
+    await press(instance, 'Send me a code');
+    await act(async () => {
+      instance.root.findByProps({ accessibilityLabel: 'Verification code' }).props.onChangeText('123456');
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+    await flush();
+  }
+
+  it('asks who you are instead of saying there is no capsule, then shows the letter', async () => {
+    const capsuleKey = generateMasterKey();
+    mockOpenedUrl = `timelycapsule://c/test-token#${encodeCapsuleKeyForLink(capsuleKey)}`;
+    get.mockRejectedValueOnce(await refusal('identity'));
+    const instance = renderScreen();
+    await flush();
+
+    expect(texts(instance).join(' ')).not.toContain('No capsule at this link.');
+    expect(requestIdentityCode).not.toHaveBeenCalled();
+
+    requestIdentityCode.mockResolvedValue({ sent: true });
+    verifyIdentity.mockResolvedValue({ gateToken: 'identity-gate-token' });
+    get.mockResolvedValueOnce(
+      unlockedFixture({
+        contentDocEnc: await encryptEnvelope(capsuleKey, letterDoc('Behind the gate.')),
+        requireIdentityVerification: true,
+        identityVerified: true,
+        alreadyOpened: true,
+      }),
+    );
+    await enterCode(instance);
+    await settleUntil(() => texts(instance).includes('Behind the gate.'));
+
+    expect(get).toHaveBeenLastCalledWith('test-token', { placeGate: undefined, identityGate: 'identity-gate-token' });
+    expect(texts(instance)).toContain('Behind the gate.');
+  });
+
+  it('passes a place gate, then the identity gate behind it, keeping both proofs', async () => {
+    get.mockRejectedValueOnce(await refusal('place'));
+    const instance = renderScreen();
+    await flush();
+    expect(texts(instance).join(' ')).toContain('This capsule opens only near a particular place.');
+
+    requestForegroundPermissionsAsync.mockResolvedValue({ status: 'granted' });
+    getCurrentPositionAsync.mockResolvedValue({ coords: { latitude: 1, longitude: 2 } });
+    placeCheck.mockResolvedValue({ withinRange: true, distanceM: 1, bearingDeg: 0, gateToken: 'place-gate-token' });
+    get.mockRejectedValueOnce(await refusal('identity'));
+    await act(async () => {
+      instance.root.findByProps({ accessibilityLabel: 'Check my location' }).props.onPress();
+    });
+    await settleUntil(() => texts(instance).includes('Send me a code'));
+
+    requestIdentityCode.mockResolvedValue({ sent: true });
+    verifyIdentity.mockResolvedValue({ gateToken: 'identity-gate-token' });
+    get.mockResolvedValueOnce(unlockedFixture());
+    await enterCode(instance);
+
+    expect(get).toHaveBeenLastCalledWith('test-token', { placeGate: 'place-gate-token', identityGate: 'identity-gate-token' });
+  });
+
+  it('still treats any other refusal as not found', async () => {
+    const { ApiClientError } = await import('../lib/api-client');
+    get.mockRejectedValue(new ApiClientError('forbidden', 'no', 403));
+    const instance = renderScreen();
+    await flush();
+    expect(texts(instance).join(' ')).toContain('No capsule at this link.');
+  });
+});
+
+describe('Identity Seal gate — failures that are not a wrong code', () => {
+  const identitySealed = lockedFixture({ seals: [{ type: 'identity', satisfied: false }] });
+  const press = async (action: () => void) =>
+    act(async () => {
+      action();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+
+  it.each([
+    ['rate_limited', 429, 'Too many attempts.'],
+    ['network_error', 0, 'Could not reach the server.'],
+    ['internal_error', 502, 'Something went wrong.'],
+  ])('does not call %s (%i) a wrong code', async (code, status, message) => {
+    const { ApiClientError } = await import('../lib/api-client');
+    get.mockResolvedValue(identitySealed);
+    const instance = renderScreen();
+    await flush();
+    requestIdentityCode.mockResolvedValue({ sent: true });
+    await press(() => instance.root.findByProps({ accessibilityLabel: 'Send me a code' }).props.onPress());
+
+    verifyIdentity.mockRejectedValue(new ApiClientError(code, 'x', status));
+    await press(() => instance.root.findByProps({ accessibilityLabel: 'Verification code' }).props.onChangeText('123456'));
+
+    expect(texts(instance).join(' ')).toContain(message);
+    expect(texts(instance).join(' ')).not.toContain('Wrong code');
+  });
+
+  it('says to wait when too many codes have been requested', async () => {
+    const { ApiClientError } = await import('../lib/api-client');
+    get.mockResolvedValue(identitySealed);
+    const instance = renderScreen();
+    await flush();
+    requestIdentityCode.mockRejectedValue(new ApiClientError('rate_limited', 'x', 429));
+    await press(() => instance.root.findByProps({ accessibilityLabel: 'Send me a code' }).props.onPress());
+
+    expect(texts(instance).join(' ')).toContain('Wait a few minutes');
+  });
+});
+
+describe('what a waiting capsule can turn into', () => {
+  const advance = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+  const due = () => lockedFixture({ unlockAt: new Date(Date.now() - 1_000).toISOString() });
+
+  it('keeps waiting while the server is answering with errors', async () => {
+    vi.useFakeTimers();
+    const { ApiClientError } = await import('../lib/api-client');
+    get.mockResolvedValueOnce(due());
+    get.mockRejectedValue(new ApiClientError('internal_error', 'x', 502));
+    const instance = renderScreen();
+    await advance(0);
+    await advance(10_000);
+    await advance(10_000);
+
+    expect(get).toHaveBeenCalledTimes(3);
+    expect(texts(instance).join(' ')).toContain('sealed this for you');
+    expect(texts(instance).join(' ')).not.toContain('No capsule at this link.');
+  });
+
+  it.each([
+    [{ status: 'withdrawn' as const }, 'This capsule was withdrawn.'],
+    [{ status: 'expired' as const }, 'This capsule has expired.'],
+  ])('shows %o when a re-check says so, and stops checking', async (response, headline) => {
+    vi.useFakeTimers();
+    get.mockResolvedValueOnce(due());
+    get.mockResolvedValue(response);
+    const instance = renderScreen();
+    await advance(0);
+    await advance(10_000);
+    await advance(60_000);
+
+    expect(texts(instance).join(' ')).toContain(headline);
+    expect(get).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe('Passphrase Seal gate (unlocked branch)', () => {
   it('unwraps the key on the correct passphrase and decrypts the real letter behind it', async () => {
     const capsuleKey = generateMasterKey();
@@ -460,12 +683,13 @@ describe('Passphrase Seal gate (unlocked branch)', () => {
     // tests, hence the longer wait.
     await act(async () => {
       unlockButton.props.onPress();
+      await new Promise((resolve) => setTimeout(resolve, 1500));
     });
-    await waitUntil(() => texts(instance).includes('Hello from Ada.'), 20_000);
+    await flush();
 
     expect(texts(instance)).toContain('Hello from Ada.');
     expect(get).toHaveBeenCalledTimes(1);
-  }, 30_000);
+  });
 
   it('shows an error and never calls the network on a wrong passphrase', async () => {
     const capsuleKey = generateMasterKey();
@@ -485,11 +709,12 @@ describe('Passphrase Seal gate (unlocked branch)', () => {
     // tests, hence the longer wait.
     await act(async () => {
       unlockButton.props.onPress();
+      await new Promise((resolve) => setTimeout(resolve, 1500));
     });
-    await waitUntil(() => texts(instance).join(' ').includes("didn't work"), 20_000);
 
     expect(texts(instance).join(' ')).toContain("didn't work");
-    expect(get).toHaveBeenCalledTimes(1);}, 30_000);
+    expect(get).toHaveBeenCalledTimes(1);
+  });
 
 });
 
@@ -718,46 +943,34 @@ describe('security / scope boundary — static source scan', () => {
       .join('\n');
   }
 
-  it('the reveal screen and its PHASE-5.2 crypto helper never import the owner master-key path', () => {
-    // A precise identifier check against actual imports, not a blanket ban
-    // on `capsule-crypto` (PHASE-5.2 legitimately reuses that module's
-    // shared, non-owner-specific exports: `decryptField`, `readEnvelope`,
-    // `emptyEnvelope`) and not a whole-file text scan (this ticket's own
-    // comments name the forbidden owner-only functions explicitly, by
-    // design, to document why they're avoided — scanning prose as well as
-    // code would make the test fail on its own documentation).
-    for (const file of ['../../app/(reveal)/c/[token].tsx', '../lib/reveal-crypto.ts', '../components/reveal-ceremony.tsx']) {
-      const importLines = importLinesOf(file);
-      expect(importLines, `${file} must never import the owner master-key path`).not.toMatch(/master-key-context|resolveCapsuleKey|decryptCapsuleContent/);
+  const REVEAL_FILES = [
+    '../../app/(reveal)/c/[token].tsx',
+    '../../app/(reveal)/o/[token].tsx',
+    '../../app/(reveal)/_layout.tsx',
+    '../components/reveal-screen.tsx',
+    '../components/reveal-ceremony.tsx',
+    '../components/recipient-replies.tsx',
+    '../components/place-gate.tsx',
+    '../components/passphrase-gate.tsx',
+    '../components/identity-gate.tsx',
+    '../components/seal-stamps-row.tsx',
+    '../components/enclosure-viewer.tsx',
+    '../lib/use-reveal.ts',
+    '../lib/use-recipient-letter.ts',
+    '../lib/reveal-transit.ts',
+    '../lib/enclosure-media.ts',
+    '../lib/media-temp-file.ts',
+  ];
+
+  it('a recipient needs no account: nothing here imports the account keys or sign-in', () => {
+    for (const file of REVEAL_FILES) {
+      expect(importLinesOf(file), file).not.toMatch(/keys-context|auth-context|device-store|token-store/);
     }
   });
 
-  it('none of the PHASE-5.1/5.2 files log the raw token, passphrase, OTP code, gate token, coordinates, or decrypted plaintext', () => {
-    const files = [
-      '../../app/(reveal)/c/[token].tsx',
-      '../../app/(reveal)/_layout.tsx',
-      '../components/place-gate.tsx',
-      '../components/passphrase-gate.tsx',
-      '../components/identity-gate.tsx',
-      '../components/seal-stamps-row.tsx',
-      '../components/reveal-ceremony.tsx',
-      '../components/enclosure-viewer.tsx',
-      '../lib/use-reveal.ts',
-      '../lib/reveal-crypto.ts',
-      '../lib/reveal-transit.ts',
-      '../lib/enclosure-media.ts',
-      '../lib/media-temp-file.ts',
-    ];
-    for (const file of files) {
-      const source = sourceOf(file);
-      expect(source, `${file} must not call console.* at all`).not.toMatch(/console\.(log|warn|error|info|debug)/);
-    }
-  });
-
-  it('PHASE-5.3 never imports reply composition, download-a-copy, or save-to-account — that belongs to PHASE-6', () => {
-    for (const file of ['../../app/(reveal)/c/[token].tsx', '../components/reveal-ceremony.tsx', '../components/enclosure-viewer.tsx', '../lib/reveal-crypto.ts', '../lib/enclosure-media.ts']) {
-      const importLines = importLinesOf(file);
-      expect(importLines, file).not.toMatch(/sealReply|Correspondence|listReplies|saveToAccount/);
+  it('nothing on the recipient path logs a token, key, passphrase, code, position or plaintext', () => {
+    for (const file of REVEAL_FILES) {
+      expect(sourceOf(file), `${file} must not call console.* at all`).not.toMatch(/console\.(log|warn|error|info|debug)/);
     }
   });
 

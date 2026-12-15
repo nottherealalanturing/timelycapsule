@@ -25,6 +25,11 @@ vi.mock('../lib/api-client', () => ({
   capsulesApi: { create: (...args: unknown[]) => create(...args) },
 }));
 
+let mockKind: 'v2' | 'legacy' = 'v2';
+let mockBlocker: string | null = null;
+vi.mock('../lib/keys-context', () => ({ useKeys: () => ({ keys: { kind: mockKind } }) }));
+vi.mock('../lib/v2/protocol', () => ({ useCreationBlocker: () => ({ blocker: mockBlocker, refresh: () => {} }) }));
+
 const NewCapsuleScreen = (await import('../../app/(app)/compose/new')).default;
 
 function texts(instance: TestRenderer.ReactTestRenderer): string[] {
@@ -48,6 +53,8 @@ async function flush() {
 beforeEach(() => {
   replace.mockReset();
   create.mockReset();
+  mockKind = 'v2';
+  mockBlocker = null;
 });
 
 describe('NewCapsuleScreen', () => {
@@ -94,5 +101,19 @@ describe('NewCapsuleScreen', () => {
     await flush();
     expect(replace).toHaveBeenCalledWith('/(app)/compose/22222222-2222-2222-2222-222222222222/address');
     expect(create).toHaveBeenCalledTimes(2);
+  });
+
+  it('creates nothing while new capsules are paused', async () => {
+    mockBlocker = 'New capsules are paused for the moment.';
+    renderScreen();
+    await flush();
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it('creates nothing for an account on the older format', async () => {
+    mockKind = 'legacy';
+    renderScreen();
+    await flush();
+    expect(create).not.toHaveBeenCalled();
   });
 });

@@ -48,7 +48,7 @@ export default function AddressScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const { user } = useAuth();
-  const { state, retry, patch, patchError, addRecipient, removeRecipient, recipientError } = useCapsuleDraft(id);
+  const { state, retry, patch, patchError, addRecipient, removeRecipient, recipientError } = useCapsuleDraft(id, user?.id);
 
   // Captured once per mount, exactly like web's own `AddressMovement` — a
   // horizon is measured in months and years, so a few seconds of drift

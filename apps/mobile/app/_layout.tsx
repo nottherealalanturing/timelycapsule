@@ -1,26 +1,29 @@
 import { Slot } from 'expo-router';
 import { AuthProvider } from '../src/lib/auth-context';
-import { MasterKeyProvider } from '../src/lib/master-key-context';
+import { KeysProvider } from '../src/lib/keys-context';
+import { installNativeCrypto } from '../src/lib/native-crypto';
 
 /**
  * Root layout — providers only, no navigation logic of its own. The actual
  * routing decision (which stack a visitor sees) lives in app/index.tsx and
  * app/(app)/_layout.tsx, each reading `useAuth()` from these providers.
  *
- * MasterKeyProvider wraps AuthProvider (not the other way around) because
- * AuthProvider's login()/logout() call useMasterKey() internally.
+ * KeysProvider wraps AuthProvider (not the other way around) because
+ * AuthProvider's login()/logout() use it.
  *
  * Deliberately no deep-link URL capture here — E0.2 proved fragment
  * survival for a future reveal route, but no route in this ticket consumes
  * a captured URL, so wiring one here would be dead code. That belongs with
  * whichever ticket ships the reveal screen.
  */
+installNativeCrypto();
+
 export default function RootLayout() {
   return (
-    <MasterKeyProvider>
+    <KeysProvider>
       <AuthProvider>
         <Slot />
       </AuthProvider>
-    </MasterKeyProvider>
+    </KeysProvider>
   );
 }

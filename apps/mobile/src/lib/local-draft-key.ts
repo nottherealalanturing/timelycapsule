@@ -2,7 +2,8 @@ import { fromBase64Url, generateAesKey, toBase64Url } from '@tc/crypto';
 import * as SecureStore from 'expo-secure-store';
 
 /**
- * The device-local draft-encryption key (E1.4.4), per the readiness audit's
+ * The device-local key that encrypts a guest's unsealed letter. An account's drafts
+ * use its own keys instead (`local-draft-store.ts`). Originally (E1.4.4), per the readiness audit's
  * §9 and the implementation blueprint's §6.3 — deliberately **independent
  * of the master key**. A draft typed while offline, before the day's first
  * unlock (cold app start, no network yet to validate a session against),

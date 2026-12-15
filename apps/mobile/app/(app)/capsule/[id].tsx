@@ -1,20 +1,21 @@
 import type { Capsule, Recipient } from '@tc/contracts';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { useEffect, useState } from 'react';
-import { ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { useState } from 'react';
+import { Alert, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { EmptyState } from '../../../src/components/empty-state';
 import { ErrorState } from '../../../src/components/error-state';
 import { LoadingState } from '../../../src/components/loading-state';
-import {
-  decryptCapsuleContent,
-  envelopeText,
-  resolveCapsuleKey,
-  type DecryptCapsuleContentResult,
-} from '../../../src/lib/capsule-crypto';
+import { RecipientLinks } from '../../../src/components/recipient-links';
+import { useAuth } from '../../../src/lib/auth-context';
+import { envelopeText } from '../../../src/lib/letter-envelope';
 import { classifyCapsuleRecord, type CapsuleRecordState } from '../../../src/lib/capsule-detail-state';
 import { fromCapsuleListItem } from '../../../src/lib/capsule-row-model';
-import { useMasterKey } from '../../../src/lib/master-key-context';
+import { useKeys } from '../../../src/lib/keys-context';
+import { EnclosureViewer } from '../../../src/components/enclosure-viewer';
+import { ReplyBox } from '../../../src/components/reply-box';
+import { capsulesApi } from '../../../src/lib/api-client';
+import { useOwnerLetter, type OwnerLetter, type OwnerLetterState } from '../../../src/lib/use-owner-letter';
 import { colors, fontSize, fontWeight, space } from '../../../src/lib/tokens';
 import { useCapsuleDetail } from '../../../src/lib/use-capsule-detail';
 import { useCapsuleRecipients, type RecipientsState } from '../../../src/lib/use-capsule-recipients';
@@ -43,13 +44,11 @@ import { useCapsuleReplies, type DecryptedReply, type RepliesState } from '../..
  * (rather than a second, redundant failure box) when the letter's own
  * decrypt failed instead of succeeding.
  *
- * `masterKey` comes exclusively from `useMasterKey()` (in-memory only,
+ * The account keys come only from `useKeys()` (in memory only,
  * never SecureStore/AsyncStorage); this screen never reads, stores, or
  * forwards it anywhere, and the route param carries only `id` — never
  * decrypted content or key material.
  */
-type DecryptPhase = { phase: 'closed' } | { phase: 'decrypting' } | { phase: 'done'; result: DecryptCapsuleContentResult };
-
 function formatDate(iso: string): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return iso;
@@ -60,70 +59,19 @@ export default function CapsuleDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
   const { state, retry } = useCapsuleDetail(id);
-  const { masterKey } = useMasterKey();
-  // Tracks the result (and which capsule it belongs to) once a decrypt
-  // attempt finishes — never set synchronously at the top of the effect
-  // below (react-hooks/set-state-in-effect forbids that); "decrypting" is
-  // instead derived at render time as "we want a result for this capsule
-  // and don't have one yet", not stored as its own state.
-  const [decrypted, setDecrypted] = useState<{ capsule: Capsule; result: DecryptCapsuleContentResult } | null>(null);
+  const { keys } = useKeys();
+  const { user } = useAuth();
+  const older = keys?.kind === 'legacy';
 
   const capsule = state.status === 'ready' ? state.capsule : null;
   const record = capsule ? classifyCapsuleRecord(capsule) : null;
-  const needsKey = record === 'needs_decrypt';
+  const { state: letterState, acceptServerVersion } = useOwnerLetter(record === 'needs_decrypt' ? capsule : null);
+  const decrypt = record === 'needs_decrypt' ? letterState : null;
+  const letter = decrypt?.phase === 'ok' ? decrypt.letter : null;
 
-  useEffect(() => {
-    if (!capsule || !needsKey || !masterKey) return;
-    let cancelled = false;
-    decryptCapsuleContent(capsule, masterKey).then((result) => {
-      if (!cancelled) setDecrypted({ capsule, result });
-    });
-    return () => {
-      cancelled = true;
-    };
-    // `capsule` itself (not just `capsule.id`) is a dependency: a changed
-    // ownerKeyWrap/contentDocEnc after a retry-driven refetch must trigger
-    // a fresh decrypt, not reuse a stale result keyed only on the id.
-  }, [capsule, needsKey, masterKey]);
-
-  const decrypt: DecryptPhase | null = !needsKey
-    ? null
-    : !masterKey
-      ? { phase: 'closed' }
-      : decrypted?.capsule === capsule
-        ? { phase: 'done', result: decrypted.result }
-        : { phase: 'decrypting' };
-  const letterOk = decrypt?.phase === 'done' && decrypt.result.status === 'ok';
-
-  // The capsule key, re-resolved once the letter has already proven it
-  // successfully — a second, cheap AES unwrap (no KDF) rather than
-  // widening `decryptCapsuleContent`'s own return shape, which E1.3.7
-  // already shipped and this ticket doesn't need to touch.
-  const [resolvedKey, setResolvedKey] = useState<{ capsule: Capsule; key: Uint8Array } | null>(null);
-  useEffect(() => {
-    if (!capsule || !letterOk || !masterKey) return;
-    let cancelled = false;
-    resolveCapsuleKey(capsule.ownerKeyWrap, masterKey).then((result) => {
-      if (!cancelled && result.status === 'ok') setResolvedKey({ capsule, key: result.capsuleKey });
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [capsule, letterOk, masterKey]);
-  const capsuleKey = resolvedKey?.capsule === capsule ? resolvedKey.key : null;
-
-  // Recipients are addressing metadata, not the letter — shown whenever the
-  // capsule loaded, for every record state except Destroyed/Withheld
-  // (matching web's own unconditional recipients query, which the product
-  // still doesn't show for those two states since apps/web/src/app/(app)/
-  // capsule/[id]/page.tsx never even reaches its recipients section's
-  // sibling `LetterRecord` output for them — the section itself has no
-  // such gate, but this screen adds one deliberately: showing "addressed
-  // to Ada" beside "destroyed, no copy anywhere" would read as a
-  // contradiction the product doesn't intend).
   const showRecipients = record === 'no_content' || record === 'needs_decrypt';
   const { state: recipientsState, retry: retryRecipients } = useCapsuleRecipients(capsule?.id ?? '', Boolean(capsule) && showRecipients);
-  const { state: repliesState, retry: retryReplies } = useCapsuleReplies(capsule?.id ?? '', capsuleKey);
+  const { state: repliesState, retry: retryReplies, send } = useCapsuleReplies(capsule?.id ?? '', letter?.capsuleKey ?? null, older);
 
   const insets = useSafeAreaInsets();
 
@@ -160,8 +108,28 @@ export default function CapsuleDetailScreen() {
         <ScrollView contentContainerStyle={styles.content}>
           <CapsuleHeader capsule={capsule} />
           <RecordSection record={record} decrypt={decrypt} />
-          <RepliesSection state={repliesState} onRetry={retryReplies} />
+          {decrypt?.phase === 'stale' ? (
+            <TouchableOpacity onPress={acceptServerVersion} accessibilityRole="button" accessibilityLabel="Use the server’s copy">
+              <Text style={styles.sectionHeading}>Use the server’s copy</Text>
+            </TouchableOpacity>
+          ) : null}
+          {letter ? <Attachments letter={letter} /> : null}
+          {/* Links not handed over yet: the app was closed, or back was pressed, after sealing. */}
+          {user && keys && recipientsState.status === 'ready' && (capsule.state === 'sealed' || capsule.state === 'unlocked') ? (
+            <RecipientLinks
+              key={`${user.id}:${capsule.id}`}
+              accountId={user.id}
+              capsule={capsule}
+              recipients={recipientsState.recipients.filter((r) => r.status !== 'opened' && !r.firstOpenedAt)}
+              keys={keys}
+              announce={false}
+              senderName={user.displayName}
+              heldOnly
+            />
+          ) : null}
+          <RepliesSection state={repliesState} onRetry={retryReplies} onSend={older || capsule.state !== 'unlocked' ? null : send} />
           <RecipientsSection state={recipientsState} onRetry={retryRecipients} />
+          <Lifecycle capsule={capsule} onDone={() => router.replace('/(app)/(tabs)/home')} />
         </ScrollView>
       ) : null}
     </View>
@@ -198,7 +166,72 @@ function CapsuleHeader({ capsule }: { capsule: Capsule }) {
  * state; never attempts decryption itself (that already happened, or
  * deliberately didn't, in the screen's effect above).
  */
-function RecordSection({ record, decrypt }: { record: CapsuleRecordState; decrypt: DecryptPhase | null }) {
+/** Stored files, opened only if they are the ones sealed with the letter. */
+function Attachments({ letter }: { letter: OwnerLetter }) {
+  if (letter.media.length === 0 && letter.problems.length === 0) return null;
+  return (
+    <View style={styles.section}>
+      {letter.problems.map((problem) => (
+        <Text key={problem} style={styles.recordText} accessibilityRole="alert">
+          {problem}
+        </Text>
+      ))}
+      {letter.media.map((item) => (
+        <EnclosureViewer
+          key={item.id}
+          enclosure={{ ...item, released: item.status === 'released', releasedAt: null }}
+          load={() => letter.openFile(item.id)}
+        />
+      ))}
+    </View>
+  );
+}
+
+/** Withdrawing before it opens, and throwing away a draft. Both ask first. */
+function Lifecycle({ capsule, onDone }: { capsule: Capsule; onDone: () => void }) {
+  const [failed, setFailed] = useState(false);
+  const action =
+    capsule.state === 'sealed'
+      ? { label: 'Withdraw this capsule', ask: 'Withdraw it before it opens? Nobody will be able to open it.', run: capsulesApi.withdraw }
+      : capsule.state === 'draft'
+        ? { label: 'Move to trash', ask: 'Move this draft to the trash?', run: capsulesApi.trash }
+        : null;
+  if (!action) return null;
+
+  const run = async () => {
+    setFailed(false);
+    try {
+      await action.run(capsule.id);
+      onDone();
+    } catch {
+      setFailed(true);
+    }
+  };
+
+  return (
+    <View style={styles.section}>
+      <TouchableOpacity
+        onPress={() =>
+          Alert.alert(action.label, action.ask, [
+            { text: 'Keep it', style: 'cancel' },
+            { text: action.label, style: 'destructive', onPress: () => void run() },
+          ])
+        }
+        accessibilityRole="button"
+        accessibilityLabel={action.label}
+      >
+        <Text style={styles.danger}>{action.label}</Text>
+      </TouchableOpacity>
+      {failed ? (
+        <Text style={styles.recordText} accessibilityRole="alert">
+          That did not work. Try again.
+        </Text>
+      ) : null}
+    </View>
+  );
+}
+
+function RecordSection({ record, decrypt }: { record: CapsuleRecordState; decrypt: OwnerLetterState | null }) {
   if (record === 'destroyed') {
     return (
       <View style={styles.record}>
@@ -229,8 +262,7 @@ function RecordSection({ record, decrypt }: { record: CapsuleRecordState; decryp
     return (
       <View style={styles.record}>
         <Text style={styles.recordText}>
-          Closed. Your password unwraps the key that opens this — we never hold it, so it is asked for again after
-          every refresh.
+          Closed. Unlock your content to read this.
         </Text>
       </View>
     );
@@ -244,20 +276,21 @@ function RecordSection({ record, decrypt }: { record: CapsuleRecordState; decryp
     );
   }
 
-  const { result } = decrypt;
-  if (result.status !== 'ok') {
-    // `invalid_key_wrap` / `decryption_failed` / `malformed_content` all
-    // read the same to the owner — none of them is something a retry
-    // fixes (the ciphertext and key wrap don't change), and none of them
-    // is a detail safe or useful to explain further.
+  if (decrypt.phase !== 'ok') {
     return (
       <View style={styles.record}>
-        <ErrorState message="This capsule couldn't be opened." />
+        <ErrorState
+          message={
+            decrypt.phase === 'stale'
+              ? 'The server is offering an older version of this letter than this phone has seen.'
+              : "This capsule couldn't be opened."
+          }
+        />
       </View>
     );
   }
 
-  const text = envelopeText(result.envelope);
+  const text = envelopeText(decrypt.letter.envelope);
   const paragraphs = text.split('\n\n').filter((line) => line.trim().length > 0);
 
   return (
@@ -284,7 +317,15 @@ function RecordSection({ record, decrypt }: { record: CapsuleRecordState; decryp
  * author, no unread state — entries in the order the API already returns
  * them (oldest first), each stating who and when.
  */
-function RepliesSection({ state, onRetry }: { state: RepliesState; onRetry: () => void }) {
+function RepliesSection({
+  state,
+  onRetry,
+  onSend,
+}: {
+  state: RepliesState;
+  onRetry: () => void;
+  onSend: ((recipientId: string, text: string) => Promise<void>) | null;
+}) {
   if (state.status === 'idle') return null;
 
   if (state.status === 'loading') {
@@ -316,6 +357,7 @@ function RepliesSection({ state, onRetry }: { state: RepliesState; onRetry: () =
           {thread.replies.map((reply) => (
             <ReplyEntry key={reply.id} reply={reply} theirName={thread.recipientLabel ?? 'Them'} />
           ))}
+          {onSend ? <ReplyBox label="Write back" onSend={(text) => onSend(thread.recipientId, text)} /> : null}
         </View>
       ))}
     </>
@@ -420,6 +462,7 @@ const styles = StyleSheet.create({
     gap: space[3],
   },
   recordText: { fontSize: fontSize.body, color: colors.muted },
+  danger: { fontSize: fontSize.body, color: colors.danger },
   paragraph: { fontSize: fontSize.bodyLarge, color: colors.ink, lineHeight: fontSize.bodyLarge * 1.5 },
   section: { gap: space[3] },
   sectionHeading: {

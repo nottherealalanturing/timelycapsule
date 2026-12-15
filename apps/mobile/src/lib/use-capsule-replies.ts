@@ -1,13 +1,13 @@
 import type { ReplyAuthor } from '@tc/contracts';
+import { decryptReply, encryptReply, type ReplyThread } from '@tc/crypto/v2';
 import { useCallback, useEffect, useState } from 'react';
 import { capsulesApi } from './api-client';
-import { decryptReplyBody } from './capsule-crypto';
 
 export interface DecryptedReply {
   id: string;
   author: ReplyAuthor;
   createdAt: string;
-  /** `null` when this specific reply failed to decrypt — never a placeholder for "not yet decrypted"; that's a distinct in-flight state the caller shouldn't need to see per-reply. */
+  /** Null when it does not open with this capsule's key. */
   text: string | null;
 }
 
@@ -19,30 +19,18 @@ export interface DecryptedReplyThread {
 
 export type RepliesState = { status: 'idle' } | { status: 'loading' } | { status: 'error' } | { status: 'ready'; threads: DecryptedReplyThread[] };
 
+const threadFor = (capsuleId: string, capsuleKey: Uint8Array, recipientId: string, older: boolean): ReplyThread =>
+  older ? { older: true, capsuleKey } : { older: false, capsuleKey, capsuleId, recipientId };
+
 /**
- * Screen-local fetch + decrypt for the capsule detail screen's "What was
- * written back" section (E1.3.9). Unpaginated — `GET /capsules/:id/replies`
- * returns every thread and every reply in one response (matches
- * `apps/api/src/modules/replies/service.ts`'s `listThreadsForCapsule`,
- * which has no `LIMIT`/cursor at all — fine at this product's scale, same
- * reasoning already established for `capsulesApi.media`).
- *
- * `capsuleKey` (not a boolean `enabled`, unlike `useCapsuleRecipients`) is
- * the actual dependency here: a reply is capsule content, encrypted under
- * the same capsule key as the letter, so this hook simply cannot do
- * anything until the caller has already resolved that key — which only
- * happens once the letter itself decrypted successfully. This mirrors
- * `apps/web/src/components/capsule/LetterRecord.tsx`'s `OpenLetter`: its
- * `capsuleKey` query is `enabled: Boolean(masterKey && capsule.ownerKeyWrap)`,
- * and `Correspondence`'s replies are `null` until that resolves.
- *
- * A single reply failing to decrypt (corrupted `bodyEnc`, which would be
- * data corruption since every reply under one capsule shares the same key
- * that already opened the letter) does not fail the whole section — it
- * surfaces as `text: null` on that one entry, matching
- * `Correspondence.tsx`'s own per-entry `failed` state.
+ * The owner's view of replies, one thread per recipient. Each reply is bound to its capsule, recipient, author and
+ * id, so it only opens where it was written. An older account reads and cannot write back.
  */
-export function useCapsuleReplies(capsuleId: string, capsuleKey: Uint8Array | null): { state: RepliesState; retry: () => void } {
+export function useCapsuleReplies(
+  capsuleId: string,
+  capsuleKey: Uint8Array | null,
+  older = false,
+): { state: RepliesState; retry: () => void; send: (recipientId: string, text: string) => Promise<void> } {
   const [attempt, setAttempt] = useState(0);
   const [result, setResult] = useState<{ key: Uint8Array; data: DecryptedReplyThread[] } | { key: Uint8Array; error: true } | null>(null);
 
@@ -58,15 +46,12 @@ export function useCapsuleReplies(capsuleId: string, capsuleKey: Uint8Array | nu
             recipientId: thread.recipientId,
             recipientLabel: thread.recipientLabel,
             replies: await Promise.all(
-              thread.replies.map(async (reply) => {
-                const decrypted = await decryptReplyBody(key, reply.bodyEnc);
-                return {
-                  id: reply.id,
-                  author: reply.author,
-                  createdAt: reply.createdAt,
-                  text: decrypted.status === 'ok' ? decrypted.text : null,
-                };
-              }),
+              thread.replies.map(async (reply) => ({
+                id: reply.id,
+                author: reply.author,
+                createdAt: reply.createdAt,
+                text: await decryptReply(threadFor(capsuleId, key, thread.recipientId, older), reply).catch(() => null),
+              })),
             ),
           })),
         );
@@ -78,7 +63,7 @@ export function useCapsuleReplies(capsuleId: string, capsuleKey: Uint8Array | nu
     return () => {
       cancelled = true;
     };
-  }, [capsuleId, capsuleKey, attempt]);
+  }, [capsuleId, capsuleKey, older, attempt]);
 
   const state: RepliesState = !capsuleKey
     ? { status: 'idle' }
@@ -90,5 +75,15 @@ export function useCapsuleReplies(capsuleId: string, capsuleKey: Uint8Array | nu
 
   const retry = useCallback(() => setAttempt((n) => n + 1), []);
 
-  return { state, retry };
+  const send = useCallback(
+    async (recipientId: string, text: string) => {
+      if (!capsuleKey) throw new Error('Capsule key not ready');
+      const message = await encryptReply(threadFor(capsuleId, capsuleKey, recipientId, older), 'owner', text);
+      await capsulesApi.reply(capsuleId, recipientId, message);
+      setAttempt((n) => n + 1);
+    },
+    [capsuleId, capsuleKey, older],
+  );
+
+  return { state, retry, send };
 }
