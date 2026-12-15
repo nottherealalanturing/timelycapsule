@@ -166,6 +166,16 @@ async function settleUntil(done: () => boolean, timeoutMs = 3000) {
   });
 }
 
+/** Like settleUntil, but leaves act() between polls so the screen's updates are committed and can be seen. */
+async function waitUntil(done: () => boolean, timeoutMs: number) {
+  const start = Date.now();
+  while (!done() && Date.now() - start < timeoutMs) {
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+  }
+}
+
 function lockedFixture(overrides: Partial<Extract<RevealResponse, { status: 'locked' }>> = {}): RevealResponse {
   return {
     status: 'locked',
@@ -450,13 +460,12 @@ describe('Passphrase Seal gate (unlocked branch)', () => {
     // tests, hence the longer wait.
     await act(async () => {
       unlockButton.props.onPress();
-      await new Promise((resolve) => setTimeout(resolve, 1500));
     });
-    await flush();
+    await waitUntil(() => texts(instance).includes('Hello from Ada.'), 20_000);
 
     expect(texts(instance)).toContain('Hello from Ada.');
     expect(get).toHaveBeenCalledTimes(1);
-  });
+  }, 30_000);
 
   it('shows an error and never calls the network on a wrong passphrase', async () => {
     const capsuleKey = generateMasterKey();
@@ -476,12 +485,11 @@ describe('Passphrase Seal gate (unlocked branch)', () => {
     // tests, hence the longer wait.
     await act(async () => {
       unlockButton.props.onPress();
-      await new Promise((resolve) => setTimeout(resolve, 1500));
     });
+    await waitUntil(() => texts(instance).join(' ').includes("didn't work"), 20_000);
 
     expect(texts(instance).join(' ')).toContain("didn't work");
-    expect(get).toHaveBeenCalledTimes(1);
-  });
+    expect(get).toHaveBeenCalledTimes(1);}, 30_000);
 
 });
 
