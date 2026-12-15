@@ -18,6 +18,9 @@ export interface GoogleIdTokenPayload {
   email: string;
   emailVerified: boolean;
   name: string;
+  nonce?: string;
+  /** Seconds since the epoch. */
+  issuedAt?: number;
 }
 
 /**
@@ -65,5 +68,7 @@ export async function verifyGoogleIdToken(
     email: payload.email,
     emailVerified: payload.email_verified === true,
     name: typeof payload.name === 'string' ? payload.name : payload.email,
+    nonce: typeof payload.nonce === 'string' ? payload.nonce : undefined,
+    issuedAt: typeof payload.iat === 'number' ? payload.iat : undefined,
   };
 }

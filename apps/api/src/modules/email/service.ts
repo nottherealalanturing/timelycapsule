@@ -7,6 +7,7 @@ import { markFailed, markSent, recordQueued } from './ledger.js';
 import { BounceAlert } from './templates/BounceAlert.js';
 import { CapsuleUnlocked } from './templates/CapsuleUnlocked.js';
 import { ExportReady } from './templates/ExportReady.js';
+import { KeysChangeCode, KeysChanged } from './templates/KeysChanged.js';
 import { EmailChanged } from './templates/EmailChanged.js';
 import { NewDeviceAlert } from './templates/NewDeviceAlert.js';
 import { OpenedNotice } from './templates/OpenedNotice.js';
@@ -64,6 +65,14 @@ export async function sendVerifyEmailCode(db: Database, to: string, code: string
     subject: 'Confirm your email address',
     node: VerifyEmail({ code }),
   });
+}
+
+export async function sendKeyChangeCode(db: Database, to: string, code: string): Promise<void> {
+  await sendTemplated(db, { to, template: 'key-change-code', subject: 'Confirm a key change', node: KeysChangeCode({ code }) });
+}
+
+export async function sendKeysChangedNotice(db: Database, to: string): Promise<void> {
+  await sendTemplated(db, { to, template: 'keys-changed', subject: 'Your encryption keys changed', node: KeysChanged() });
 }
 
 export async function sendPasswordReset(db: Database, to: string, resetUrl: string): Promise<void> {

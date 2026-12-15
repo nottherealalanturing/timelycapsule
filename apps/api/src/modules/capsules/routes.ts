@@ -3,6 +3,7 @@ import {
   ExtendCapsuleRequestSchema,
   ListCapsulesQuerySchema,
   PatchCapsuleRequestSchema,
+  SealCapsuleRequestSchema,
   SetOwnerKeyWrapRequestSchema,
 } from '@tc/contracts';
 import { Router } from 'express';
@@ -12,6 +13,7 @@ import { idempotency } from '../../middleware/idempotency.js';
 import { rateLimit } from '../../middleware/rate-limit.js';
 import { validate } from '../../middleware/validate.js';
 import { requireAuth } from '../auth/index.js';
+import { requireCreationOpen } from '../protocol/index.js';
 import {
   extendCapsule,
   getCapsuleActivity,
@@ -40,6 +42,7 @@ export function capsulesRouter(db: Database): Router {
 
   router.post(
     '/capsules',
+    requireCreationOpen,
     rateLimit({ windowMs: 15 * 60 * 1000, max: 60, keyFn: (r) => r.user?.id ?? (r.ip ?? 'unknown') }),
     validate({ body: CreateCapsuleRequestSchema }),
     async (req, res, next) => {
@@ -73,6 +76,7 @@ export function capsulesRouter(db: Database): Router {
 
   router.patch(
     '/capsules/:id/owner-key-wrap',
+    requireCreationOpen,
     rateLimit({ windowMs: 15 * 60 * 1000, max: 60, keyFn: (r) => r.user?.id ?? (r.ip ?? 'unknown') }),
     validate({ params: IdParamSchema, body: SetOwnerKeyWrapRequestSchema }),
     async (req, res, next) => {
@@ -87,6 +91,7 @@ export function capsulesRouter(db: Database): Router {
 
   router.patch(
     '/capsules/:id',
+    requireCreationOpen,
     rateLimit({ windowMs: 15 * 60 * 1000, max: 60, keyFn: (r) => r.user?.id ?? (r.ip ?? 'unknown') }),
     validate({ params: IdParamSchema, body: PatchCapsuleRequestSchema }),
     async (req, res, next) => {
@@ -101,12 +106,13 @@ export function capsulesRouter(db: Database): Router {
 
   router.post(
     '/capsules/:id/seal',
+    requireCreationOpen,
     rateLimit({ windowMs: 15 * 60 * 1000, max: 60, keyFn: (r) => r.user?.id ?? (r.ip ?? 'unknown') }),
     idempotency(db),
-    validate({ params: IdParamSchema }),
+    validate({ params: IdParamSchema, body: SealCapsuleRequestSchema }),
     async (req, res, next) => {
       try {
-        const capsule = await sealCapsule(db, req.user!.id, req.params.id as string);
+        const capsule = await sealCapsule(db, req.user!.id, req.params.id as string, req.body.baseContentSha256);
         res.status(200).json({ capsule });
       } catch (err) {
         next(err);
@@ -116,6 +122,7 @@ export function capsulesRouter(db: Database): Router {
 
   router.post(
     '/capsules/:id/duplicate',
+    requireCreationOpen,
     rateLimit({ windowMs: 15 * 60 * 1000, max: 60, keyFn: (r) => r.user?.id ?? (r.ip ?? 'unknown') }),
     idempotency(db),
     validate({ params: IdParamSchema }),

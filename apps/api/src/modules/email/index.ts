@@ -3,6 +3,8 @@ export {
   sendPasswordReset,
   sendNewDeviceAlert,
   sendEmailChanged,
+  sendKeyChangeCode,
+  sendKeysChangedNotice,
   sendSomethingWaiting,
   sendExportReady,
   sendCapsuleUnlocked,

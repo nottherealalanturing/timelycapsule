@@ -159,7 +159,7 @@ export const actorTypeEnum = pgEnum('actor_type', ['user', 'recipient', 'admin',
 
 export const idempotencyStatusEnum = pgEnum('idempotency_status', ['in_progress', 'completed']);
 
-export const otpPurposeEnum = pgEnum('otp_purpose', ['verify_email', 'password_reset', 'change_email']);
+export const otpPurposeEnum = pgEnum('otp_purpose', ['verify_email', 'password_reset', 'change_email', 'key_change']);
 
 /** Owner's choice for a sealed capsule with real (non-suppressed) recipients when they request account deletion (F8) — 02-UX-DESIGN.md §7. */
 export const deletionDecisionEnum = pgEnum('deletion_decision', ['deliver', 'withdraw']);

@@ -5,9 +5,15 @@ import { audit } from '../../db/audit.js';
 import { buildPage, decodeCursor, type PageResult } from '../../lib/pagination.js';
 import { ApiError } from '../../lib/errors.js';
 import { capsuleTags, capsules, collectionItems, favorites, tags } from '../../db/schema/index.js';
+import {
+  assertNamesStoredContent,
+  assertNewFormat,
+  isNewFormatAccount,
+  isNewFormatCapsule,
+} from '../protocol/index.js';
 import { generateUniquePublicId } from './public-id.js';
 import { getPlanLimits } from './entitlements.js';
-import { validateSeals, extractPassphraseHint } from './seals.js';
+import { validateSeals, extractPassphraseHint, assertPassphraseSealShape } from './seals.js';
 import { assertCanArchive, assertCanDuplicate, assertCanPatch, assertCanUnarchive, assertUnlockAtWithinBounds } from './state-machine.js';
 import { recordVersionSnapshot } from './versions.js';
 import { toCapsule, toCapsuleListItem, type CapsuleOrgExtra } from './mappers.js';
@@ -185,12 +191,15 @@ export async function setOwnerKeyWrap(db: Database, ownerId: string, capsuleId: 
   if (row.ownerKeyWrap) {
     throw ApiError.ownerKeyWrapAlreadySet();
   }
+  const wrap = Buffer.from(ownerKeyWrap, 'base64');
+  if (await isNewFormatAccount(db, ownerId)) assertNewFormat(wrap, 'ownerWrap');
 
   const [updated] = (await db
     .update(capsules)
-    .set({ ownerKeyWrap: Buffer.from(ownerKeyWrap, 'base64'), updatedAt: new Date() })
-    .where(eq(capsules.id, capsuleId))
-    .returning()) as [CapsuleRow];
+    .set({ ownerKeyWrap: wrap, updatedAt: new Date() })
+    .where(and(eq(capsules.id, capsuleId), isNull(capsules.ownerKeyWrap)))
+    .returning()) as [CapsuleRow | undefined];
+  if (!updated) throw ApiError.ownerKeyWrapAlreadySet();
 
   await audit(db, { actorType: 'user', actorId: ownerId, action: 'capsule.owner_key_wrap_attached', subjectType: 'capsule', subjectId: capsuleId });
   return toCapsule(updated);
@@ -202,38 +211,56 @@ export async function patchCapsule(
   capsuleId: string,
   patch: PatchCapsuleRequest,
 ): Promise<Capsule> {
-  const row = await findOwnedCapsuleOrThrow(db, ownerId, capsuleId);
-  assertCanPatch(row);
+  const { baseContentSha256, ...changes } = patch;
+  const found = await findOwnedCapsuleOrThrow(db, ownerId, capsuleId);
+  const newFormat = await isNewFormatAccount(db, ownerId);
 
-  if (patch.unlockAt) {
-    assertUnlockAtWithinBounds(new Date(patch.unlockAt));
+  if (changes.unlockAt) {
+    assertUnlockAtWithinBounds(new Date(changes.unlockAt));
   }
-  if (patch.seals) {
+  if (changes.seals) {
     const limits = await getPlanLimits(db, ownerId);
-    validateSeals(patch.seals, row.type, limits);
+    validateSeals(changes.seals, found.type, limits);
+    assertPassphraseSealShape(changes.seals, newFormat);
   }
 
-  await recordVersionSnapshot(db, capsuleId, snapshotOf(row));
-
-  const updateValues: Record<string, unknown> = { ...patch, updatedAt: new Date() };
-  if (patch.unlockAt !== undefined) {
-    updateValues.unlockAt = patch.unlockAt ? new Date(patch.unlockAt) : null;
+  const updateValues: Record<string, unknown> = { ...changes, updatedAt: new Date() };
+  if (changes.unlockAt !== undefined) {
+    updateValues.unlockAt = changes.unlockAt ? new Date(changes.unlockAt) : null;
   }
   // contentDocEnc/ownerKeyWrap are bytea columns; the wire format is base64
   // (see mappers.ts's outbound base64OrNull) but nothing decoded it back on
   // the way in — every PATCH was writing the raw base64 *text* into a bytea
   // column instead of the decoded bytes.
-  if (patch.contentDocEnc !== undefined) {
-    updateValues.contentDocEnc = patch.contentDocEnc ? Buffer.from(patch.contentDocEnc, 'base64') : null;
-  }
-  if (patch.ownerKeyWrap !== undefined) {
-    updateValues.ownerKeyWrap = patch.ownerKeyWrap ? Buffer.from(patch.ownerKeyWrap, 'base64') : null;
-  }
-  if (patch.seals) {
-    updateValues.passphraseHint = extractPassphraseHint(patch.seals);
+  const content = changes.contentDocEnc ? Buffer.from(changes.contentDocEnc, 'base64') : null;
+  const ownerWrap = changes.ownerKeyWrap ? Buffer.from(changes.ownerKeyWrap, 'base64') : null;
+  if (changes.contentDocEnc !== undefined) updateValues.contentDocEnc = content;
+  if (changes.ownerKeyWrap !== undefined) updateValues.ownerKeyWrap = ownerWrap;
+  if (changes.seals) {
+    updateValues.passphraseHint = extractPassphraseHint(changes.seals);
   }
 
-  const [updated] = (await db.update(capsules).set(updateValues).where(eq(capsules.id, capsuleId)).returning()) as [CapsuleRow];
+  // The row is locked while it is checked and written, so a seal or another save cannot slip between.
+  const updated = await db.transaction(async (tx) => {
+    const scoped = tx as unknown as Database;
+    await tx.select({ id: capsules.id }).from(capsules).where(eq(capsules.id, capsuleId)).for('update');
+    const row = await findOwnedCapsuleOrThrow(scoped, ownerId, capsuleId);
+    assertCanPatch(row);
+
+    // A capsule's key wrap is set once.
+    if (changes.ownerKeyWrap !== undefined) {
+      if (row.ownerKeyWrap && !ownerWrap?.equals(row.ownerKeyWrap)) throw ApiError.ownerKeyWrapAlreadySet();
+      if (newFormat && ownerWrap) assertNewFormat(ownerWrap, 'ownerWrap');
+    }
+    if (newFormat && changes.contentDocEnc !== undefined) {
+      assertNewFormat(content, 'content');
+      assertNamesStoredContent(baseContentSha256, row.contentDocEnc);
+    }
+
+    await recordVersionSnapshot(scoped, capsuleId, snapshotOf(row));
+    const [written] = (await tx.update(capsules).set(updateValues).where(eq(capsules.id, capsuleId)).returning()) as [CapsuleRow];
+    return written;
+  });
 
   await audit(db, { actorType: 'user', actorId: ownerId, action: 'capsule.updated', subjectType: 'capsule', subjectId: capsuleId });
   return toCapsule(updated);
@@ -245,6 +272,14 @@ export async function duplicateCapsule(db: Database, ownerId: string, capsuleId:
 
   const publicId = await generateUniquePublicId(db);
   const copyableFields = snapshotOf(row);
+  // A new-format letter is bound to its own capsule, so a copy of the bytes would not open. The
+  // copy takes the details only; the owner's device encrypts the letter again for the new capsule.
+  if (isNewFormatCapsule(row) || (await isNewFormatAccount(db, ownerId))) {
+    delete copyableFields.contentDocEnc;
+    delete copyableFields.ownerKeyWrap;
+    delete copyableFields.passphraseHint;
+    copyableFields.seals = ((row.seals ?? []) as { type: string }[]).filter((s) => s.type !== 'passphrase');
+  }
   const [created] = (await db
     .insert(capsules)
     // A copy never inherits an earlier opt-in to announcing (F1 Phase 0).

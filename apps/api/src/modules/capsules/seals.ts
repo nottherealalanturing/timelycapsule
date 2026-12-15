@@ -33,5 +33,21 @@ export function validateSeals(seals: Seal[], type: CapsuleType, limits: PlanLimi
 /** The dedicated `passphraseHint` column is a denormalized copy for display without parsing jsonb — kept in sync here. */
 export function extractPassphraseHint(seals: Seal[]): string | null {
   const passphraseSeal = seals.find((s) => s.type === 'passphrase');
-  return passphraseSeal?.config.hint ?? null;
+  return passphraseSeal?.config.hint || null;
+}
+
+/**
+ * A new-format capsule keeps no passphrase-protected key or hint on the server: both travel in
+ * the link. An older one keeps both, as before.
+ */
+export function assertPassphraseSealShape(seals: Seal[], newFormat: boolean): void {
+  const seal = seals.find((s) => s.type === 'passphrase');
+  if (!seal) return;
+  if (newFormat) {
+    if (seal.config.hint || seal.config.wrappedKeyB64) {
+      throw new ApiError('forbidden_field', 'This request may not carry a passphrase hint or protected key.', 400);
+    }
+  } else if (!seal.config.hint || !seal.config.wrappedKeyB64) {
+    throw ApiError.validationFailed({ seals: 'A passphrase seal needs its hint and protected key' });
+  }
 }

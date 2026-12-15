@@ -2,7 +2,7 @@ import express from 'express';
 import helmet from 'helmet';
 import cors from 'cors';
 import { pinoHttp } from 'pino-http';
-import { HealthResponseSchema, SystemTimeResponseSchema } from '@tc/contracts';
+import { HealthResponseSchema, PROTOCOL_VERSION, ProtocolStateSchema, SystemTimeResponseSchema } from '@tc/contracts';
 import type { Database } from './db/client.js';
 import { logger, redactRequestForLog } from './logger.js';
 import { errorHandler } from './middleware/error-handler.js';
@@ -21,6 +21,8 @@ import { blocksRouter, recipientsRouter } from './modules/recipients/index.js';
 import { revealRouter } from './modules/reveal/index.js';
 import { guestRepliesRouter, repliesRouter, senderRepliesRouter } from './modules/replies/index.js';
 import { guestRouter } from './modules/guest/index.js';
+import { keysRouter } from './modules/keys/index.js';
+import { creationPaused, markPauseExemption, refuseLinkSecrets, v2Enabled } from './modules/protocol/index.js';
 import { searchRouter } from './modules/search/index.js';
 import { settingsRouter } from './modules/settings/index.js';
 import { tagsRouter } from './modules/tags/index.js';
@@ -41,7 +43,7 @@ export function corsOptions(env: NodeJS.ProcessEnv = process.env): cors.CorsOpti
   return {
     origin: (origin, cb) => cb(null, !origin || allowed.includes(origin)),
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'],
-    allowedHeaders: ['Authorization', 'Content-Type', 'Idempotency-Key', 'X-Platform', 'X-Device-Name'],
+    allowedHeaders: ['Authorization', 'Content-Type', 'Idempotency-Key', 'X-Platform', 'X-Device-Name', 'TC-Protocol'],
     exposedHeaders: ['X-RateLimit-Limit', 'X-RateLimit-Remaining', 'X-RateLimit-Reset'],
     maxAge: 600,
   };
@@ -75,11 +77,15 @@ export function createApp(db: Database): express.Express {
     }),
   );
   app.use(pinoHttp({ logger, serializers: { req: redactRequestForLog } }));
+  // No capsule link or key belongs on the server, whatever field it arrives in.
+  app.use(markPauseExemption);
+  app.use(refuseLinkSecrets);
 
   // Bare infra routes. Feature routes (auth, capsules, ...) mount under
   // modules/, each importing the middleware in src/middleware/* per
   // apps/api/CONVENTIONS.md.
   app.use('/v1', authRouter(db));
+  app.use('/v1', keysRouter(db));
   app.use('/v1', capsulesRouter(db));
   app.use('/v1', recipientsRouter(db));
   app.use('/v1', blocksRouter(db));
@@ -113,6 +119,12 @@ export function createApp(db: Database): express.Express {
       serverTime: new Date().toISOString(),
     });
     res.json(body);
+  });
+
+  app.get('/v1/system/protocol', (_req, res) => {
+    // Never cached: a client must not keep acting on a switch that has since changed.
+    res.set('Cache-Control', 'no-store');
+    res.json(ProtocolStateSchema.parse({ protocol: PROTOCOL_VERSION, v2: v2Enabled(), creationPaused: creationPaused() }));
   });
 
   app.use(notFoundHandler);

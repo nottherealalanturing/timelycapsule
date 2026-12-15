@@ -1,6 +1,7 @@
 import { eq } from 'drizzle-orm';
 import type { Database } from '../../db/client.js';
 import { capsules, guestSessions } from '../../db/schema/index.js';
+import { creationPaused, v2Enabled } from '../protocol/index.js';
 import { hashGuestToken } from './token.js';
 
 /**
@@ -14,7 +15,9 @@ import { hashGuestToken } from './token.js';
  * -claimed token — silently no-ops rather than failing the signup.
  */
 export async function claimGuestSession(db: Database, userId: string, rawGuestToken: string | undefined): Promise<number> {
-  if (!rawGuestToken) return 0;
+  // Off during the rollout: the guest keeps their token and capsule. A new-format account claims
+  // with its own key wraps instead (POST /guest/claim).
+  if (!rawGuestToken || v2Enabled() || creationPaused()) return 0;
 
   const [session] = await db.select().from(guestSessions).where(eq(guestSessions.tokenHash, hashGuestToken(rawGuestToken))).limit(1);
   if (!session || session.claimedAt) return 0;

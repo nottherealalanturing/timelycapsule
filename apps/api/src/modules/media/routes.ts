@@ -6,6 +6,7 @@ import { idempotency } from '../../middleware/idempotency.js';
 import { rateLimit } from '../../middleware/rate-limit.js';
 import { validate } from '../../middleware/validate.js';
 import { requireAuth } from '../auth/index.js';
+import { requireCreationOpen } from '../protocol/index.js';
 import {
   completeMedia,
   createMediaTicket,
@@ -35,6 +36,7 @@ export function mediaRouter(db: Database): Router {
 
   router.post(
     '/capsules/:id/media/tickets',
+    requireCreationOpen,
     rateLimit({ windowMs: 15 * 60 * 1000, max: 60, keyFn: (r) => r.user?.id ?? (r.ip ?? 'unknown') }),
     idempotency(db),
     validate({ params: CapsuleIdParamSchema, body: CreateMediaTicketRequestSchema }),
@@ -77,6 +79,7 @@ export function mediaRouter(db: Database): Router {
 
   router.post(
     '/media/:id/complete',
+    requireCreationOpen,
     rateLimit({ windowMs: 15 * 60 * 1000, max: 60, keyFn: (r) => r.user?.id ?? (r.ip ?? 'unknown') }),
     idempotency(db),
     validate({ params: MediaIdParamSchema, body: CompleteMediaRequestSchema }),

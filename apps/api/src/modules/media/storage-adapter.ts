@@ -34,6 +34,8 @@ export interface StorageAdapter {
   headObject(key: string): Promise<HeadResult | null>;
   /** Direct server-side read — T-18's data-export handler embeds each media object's raw (still-encrypted) bytes into the export zip. */
   getObject(key: string): Promise<Buffer | null>;
+  /** The first `length` bytes, to check an upload's format marker without downloading the file. */
+  readObjectStart(key: string, length: number): Promise<Buffer | null>;
   getSignedGetUrl(key: string, options: { expiresInSeconds: number; asAttachment: boolean; filename?: string }): Promise<string>;
   /** Single-shot presigned PUT for a client to upload directly — T-18's avatar upload (small, unencrypted, doesn't need T-10's multipart-chunking machinery). */
   getSignedPutUrl(key: string, options: { expiresInSeconds: number; contentType: string }): Promise<string>;

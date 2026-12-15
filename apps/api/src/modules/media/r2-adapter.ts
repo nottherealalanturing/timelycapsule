@@ -11,8 +11,11 @@ import {
   UploadPartCommand,
 } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
+import { ApiError } from '../../lib/errors.js';
 import type { CompletedPart, CreatedUpload, HeadResult, StorageAdapter } from './storage-adapter.js';
 
+const CLIENT_COMPLETION_ERRORS = new Set(['InvalidPart', 'InvalidPartOrder', 'EntityTooSmall', 'NoSuchUpload', 'MalformedXML']);
+const invalidParts = () => ApiError.validationFailed({ parts: 'These do not match the uploaded parts' });
 const PART_URL_TTL_SECONDS = 60 * 60; // 1 hour to upload each part
 
 export class R2StorageAdapter implements StorageAdapter {
@@ -24,6 +27,10 @@ export class R2StorageAdapter implements StorageAdapter {
       region: 'auto',
       endpoint: config.endpoint,
       credentials: { accessKeyId: config.accessKeyId, secretAccessKey: config.secretAccessKey },
+      // The SDK's default adds a checksum to what it signs. A presigned upload URL is signed before there is a
+      // body, so it would carry the checksum of nothing and an S3 store that checks it refuses every upload.
+      requestChecksumCalculation: 'WHEN_REQUIRED',
+      responseChecksumValidation: 'WHEN_REQUIRED',
     });
     this.bucket = config.bucket;
   }
@@ -47,14 +54,20 @@ export class R2StorageAdapter implements StorageAdapter {
   }
 
   async completeMultipartUpload(key: string, uploadId: string, parts: CompletedPart[]): Promise<void> {
-    await this.client.send(
-      new CompleteMultipartUploadCommand({
-        Bucket: this.bucket,
-        Key: key,
-        UploadId: uploadId,
-        MultipartUpload: { Parts: parts.map((p) => ({ PartNumber: p.partNumber, ETag: p.eTag })) },
-      }),
-    );
+    try {
+      await this.client.send(
+        new CompleteMultipartUploadCommand({
+          Bucket: this.bucket,
+          Key: key,
+          UploadId: uploadId,
+          MultipartUpload: { Parts: parts.map((p) => ({ PartNumber: p.partNumber, ETag: p.eTag })) },
+        }),
+      );
+    } catch (err) {
+      // The client's part list does not match what was uploaded: its mistake, and it can send the right one.
+      if (CLIENT_COMPLETION_ERRORS.has((err as { name?: string }).name ?? '')) throw invalidParts();
+      throw err;
+    }
   }
 
   async abortMultipartUpload(key: string, uploadId: string): Promise<void> {
@@ -102,6 +115,19 @@ export class R2StorageAdapter implements StorageAdapter {
       return bytes ? Buffer.from(bytes) : null;
     } catch (err) {
       if (err instanceof NotFound) return null;
+      throw err;
+    }
+  }
+
+  async readObjectStart(key: string, length: number): Promise<Buffer | null> {
+    try {
+      const result = await this.client.send(new GetObjectCommand({ Bucket: this.bucket, Key: key, Range: `bytes=0-${length - 1}` }));
+      const bytes = await result.Body?.transformToByteArray();
+      return bytes ? Buffer.from(bytes) : null;
+    } catch (err) {
+      if (err instanceof NotFound || (err as { name?: string }).name === 'NoSuchKey') return null;
+      // An empty object has no byte range to give.
+      if ((err as { name?: string }).name === 'InvalidRange') return Buffer.alloc(0);
       throw err;
     }
   }

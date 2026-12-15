@@ -9,3 +9,4 @@ export {
   deleteGuestMedia,
   getGuestMediaViewUrl,
 } from './guest-service.js';
+export { startsInNewFormat } from './format-check.js';
