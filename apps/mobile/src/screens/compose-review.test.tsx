@@ -1,9 +1,10 @@
 import type { Capsule, MediaItem, Recipient } from '@tc/contracts';
-import { generateMasterKey } from '@tc/crypto';
 import { act } from 'react';
 import { ActivityIndicator, Pressable, Text } from 'react-native';
 import TestRenderer from 'react-test-renderer';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { UnlockedKeys } from '@tc/crypto/v2';
+import { makeOwnerKeys, wrappedKey, writtenLetter } from '../test-support/v2';
 
 vi.mock('react-native', () => ({
   View: 'View',
@@ -11,7 +12,18 @@ vi.mock('react-native', () => ({
   Pressable: 'Pressable',
   ScrollView: 'ScrollView',
   ActivityIndicator: 'ActivityIndicator',
+  Share: { share: (...args: unknown[]) => shareFn(...args) },
+  Alert: { alert: (...args: unknown[]) => alertFn(...args) },
   StyleSheet: { create: (styles: unknown) => styles },
+}));
+
+const shareFn = vi.fn();
+const alertFn = vi.fn();
+const secureStore = new Map<string, string>();
+vi.mock('expo-secure-store', () => ({
+  getItemAsync: async (key: string) => secureStore.get(key) ?? null,
+  setItemAsync: async (key: string, value: string) => void secureStore.set(key, value),
+  deleteItemAsync: async (key: string) => void secureStore.delete(key),
 }));
 
 const back = vi.fn();
@@ -33,6 +45,7 @@ const patchFn = vi.fn();
 const recipientsFn = vi.fn();
 const mediaListFn = vi.fn();
 const sealFn = vi.fn();
+const announceFn = vi.fn();
 vi.mock('../lib/api-client', () => ({
   capsulesApi: {
     get: (...args: unknown[]) => get(...args),
@@ -40,6 +53,10 @@ vi.mock('../lib/api-client', () => ({
     recipients: (...args: unknown[]) => recipientsFn(...args),
     media: (...args: unknown[]) => mediaListFn(...args),
     seal: (...args: unknown[]) => sealFn(...args),
+  },
+  API_URL: 'http://localhost:4001/v1',
+  recipientsApi: {
+    announce: (...args: unknown[]) => announceFn(...args),
   },
   mediaApi: {
     delete: vi.fn(),
@@ -68,14 +85,15 @@ vi.mock('expo-file-system', () => ({
   },
 }));
 
-let mockMasterKey: Uint8Array | null = null;
-vi.mock('../lib/master-key-context', () => ({
-  useMasterKey: () => ({ masterKey: mockMasterKey }),
+let mockKeys: UnlockedKeys | null = null;
+vi.mock('../lib/keys-context', () => ({
+  useKeys: () => ({ keys: mockKeys }),
 }));
+vi.mock('../lib/v2/protocol', () => ({ useCreationBlocker: () => ({ blocker: null, refresh: () => {} }) }));
 
 // Stable reference — see compose-compose.test.tsx's own note on why a fresh
 // literal per render is a real bug pattern this Stage E arc has hit before.
-const mockUser = { id: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa' };
+const mockUser = { id: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', displayName: 'Sender' };
 vi.mock('../lib/auth-context', () => ({
   useAuth: () => ({ user: mockUser }),
 }));
@@ -209,21 +227,20 @@ function mediaFixture(overrides: Partial<MediaItem> = {}): MediaItem {
   };
 }
 
-/** A ready capsule with a real, already-set owner key wrap — keeps bootstrap on the "unwrap" branch, never the "generate" one, which is the only branch that ever calls patch(). */
+/** A ready capsule with a real, already-set owner key wrap. */
 async function readyCapsule(overrides: Partial<Capsule> = {}): Promise<{ capsule: Capsule; capsuleKey: Uint8Array }> {
-  const { wrapCapsuleKeyForOwner } = await import('@tc/crypto');
-  const capsuleKey = generateMasterKey();
-  const ownerKeyWrap = await wrapCapsuleKeyForOwner(capsuleKey, mockMasterKey!);
+  const { capsuleKey, ownerKeyWrap } = await wrappedKey(mockKeys!, overrides.id ?? routeId);
   return { capsule: capsuleFixture({ ownerKeyWrap, ...overrides }), capsuleKey };
 }
 
 async function withLetter(capsuleKey: Uint8Array, capsule: Capsule, text: string): Promise<Capsule> {
-  const { encryptBytes } = await import('@tc/crypto');
-  const { encodeIvCiphertext, textToEnvelope } = await import('../lib/capsule-crypto');
-  const envelope = textToEnvelope(text);
-  const { iv, ciphertext } = await encryptBytes(capsuleKey, new TextEncoder().encode(JSON.stringify(envelope)));
-  return { ...capsule, contentDocEnc: encodeIvCiphertext(iv, ciphertext) };
+  return { ...capsule, contentDocEnc: await writtenLetter(capsuleKey, capsule.id, text) };
 }
+
+let ownerKeys: UnlockedKeys;
+beforeAll(async () => {
+  ownerKeys = await makeOwnerKeys();
+});
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -235,7 +252,11 @@ beforeEach(() => {
   recipientsFn.mockReset().mockResolvedValue({ data: [] });
   mediaListFn.mockReset().mockResolvedValue({ data: [] });
   sealFn.mockReset();
-  mockMasterKey = generateMasterKey();
+  announceFn.mockReset().mockResolvedValue({});
+  shareFn.mockReset().mockResolvedValue({ action: 'sharedAction' });
+  secureStore.clear();
+  alertFn.mockReset();
+  mockKeys = ownerKeys;
   routeId = '11111111-1111-1111-1111-111111111111';
   saveLocalDraftFn.mockReset().mockResolvedValue(undefined);
   loadLocalDraftFn.mockReset().mockResolvedValue({ status: 'none' });
@@ -379,7 +400,7 @@ describe('ReviewScreen', () => {
   });
 
   describe('sealing', () => {
-    it('seals with exactly the capsule id and an idempotency key, and no request body at all', async () => {
+    it('seals with the capsule id, the hash of the final letter and an idempotency key', async () => {
       const { capsule } = await readyCapsule({ type: 'self' });
       get.mockResolvedValue({ capsule });
       sealFn.mockResolvedValue({ capsule: { ...capsule, state: 'sealed' } });
@@ -390,17 +411,15 @@ describe('ReviewScreen', () => {
       await act(async () => {
         sealButton.props.onPress();
       });
-      await flush(0);
+      for (let i = 0; i < 6; i += 1) await flush(0);
 
       expect(sealFn).toHaveBeenCalledTimes(1);
       const args = sealFn.mock.calls[0]!;
       expect(args[0]).toBe(routeId);
-      expect(typeof args[1]).toBe('string');
-      expect(args[1].length).toBeGreaterThan(0);
-      // No cryptographic artifact (capsule key, wrap, ciphertext) is ever the
-      // third argument — the seal call carries only an id and an idempotency
-      // key, matching the bodyless `POST /capsules/:id/seal` contract.
-      expect(args).toHaveLength(2);
+      // The hash names which stored letter is being sealed; no key or wrap goes with it.
+      expect(args[1]).toMatch(/^[A-Za-z0-9_-]{43}$/);
+      expect(args[2].length).toBeGreaterThan(0);
+      expect(args).toHaveLength(3);
     });
 
     it('reuses the same idempotency key across repeated taps rather than minting a new one per attempt', async () => {
@@ -415,16 +434,16 @@ describe('ReviewScreen', () => {
       await act(async () => {
         sealButton.props.onPress();
       });
-      await flush(0);
+      for (let i = 0; i < 6; i += 1) await flush(0);
 
       const retryButton = instance.root.findByProps({ accessibilityLabel: 'Seal capsule' });
       await act(async () => {
         retryButton.props.onPress();
       });
-      await flush(0);
+      for (let i = 0; i < 6; i += 1) await flush(0);
 
       expect(sealFn).toHaveBeenCalledTimes(2);
-      expect(sealFn.mock.calls[0]![1]).toBe(sealFn.mock.calls[1]![1]);
+      expect(sealFn.mock.calls[0]![2]).toBe(sealFn.mock.calls[1]![2]);
     });
 
     it('navigates to home on a successful seal, replacing the stack rather than pushing', async () => {
@@ -455,7 +474,7 @@ describe('ReviewScreen', () => {
       act(() => {
         sealButton.props.onPress();
       });
-      await flush(0);
+      for (let i = 0; i < 6; i += 1) await flush(0);
 
       const busyButton = instance.root.findByProps({ accessibilityLabel: 'Sealing…' });
       expect(busyButton.props.disabled).toBe(true);
@@ -602,7 +621,7 @@ describe('ReviewScreen', () => {
         });
         await flush(0);
 
-        const keyMaterial = [Buffer.from(capsuleKey).toString('base64'), Buffer.from(mockMasterKey!).toString('base64')];
+        const keyMaterial = [Buffer.from(capsuleKey).toString('base64'), Buffer.from(mockKeys!.masterKey).toString('base64')];
         for (const spy of [logSpy, errorSpy, warnSpy]) {
           for (const call of spy.mock.calls) {
             const joined = call.map((a) => String(a)).join(' ');
@@ -675,4 +694,146 @@ describe('ReviewScreen', () => {
       expect(sealButton.props.accessibilityHint).toContain('cannot be changed');
     });
   });
+
+  describe('recipient link delivery after sealing', () => {
+    const SECOND_ID = '33333333-3333-3333-3333-333333333333';
+
+    async function press(instance: TestRenderer.ReactTestRenderer, label: string) {
+      const target = instance.root.findAllByType(Pressable).find((n) => n.props.accessibilityLabel === label)!;
+      await act(async () => {
+        target.props.onPress();
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      for (let i = 0; i < 6; i += 1) await flush();
+    }
+
+    async function renderSealable(recipients: Recipient[], announceOnSeal: boolean) {
+      const { capsule, capsuleKey } = await readyCapsule({ type: 'personal', announceOnSeal });
+      get.mockResolvedValue({ capsule });
+      recipientsFn.mockResolvedValue({ data: recipients });
+      // The server's row: what was patched is what sealing returns.
+      let stored: Capsule = capsule;
+      sealFn.mockImplementation(async () => ({ capsule: { ...stored, state: 'sealed' } }));
+      patchFn.mockImplementation(async (_id: string, fields: Record<string, unknown>) => {
+        stored = { ...stored, ...fields };
+        return { capsule: stored };
+      });
+      const instance = await renderScreen();
+      await flush();
+      return { instance, capsuleKey };
+    }
+
+    const said = (instance: TestRenderer.ReactTestRenderer) => texts(instance).join('');
+    const two = () => [recipientFixture({ displayName: 'Amara' }), recipientFixture({ id: SECOND_ID, displayName: 'Jordan', email: 'jordan@example.com' })];
+
+    beforeEach(() => {
+      secureStore.set(`tc_recipient_token_${mockUser.id}_22222222-2222-2222-2222-222222222222`, 'token-amara');
+      secureStore.set(`tc_recipient_token_${mockUser.id}_${SECOND_ID}`, 'token-jordan');
+    });
+
+    it('opting in saves the choice, then sealing requests an email for each recipient without claiming it was sent', async () => {
+      const { instance } = await renderSealable(two(), false);
+      await press(instance, 'Email them now that something is waiting');
+      expect(patchFn).toHaveBeenCalledWith(expect.any(String), { announceOnSeal: true });
+      expect(announceFn).not.toHaveBeenCalled();
+
+      await press(instance, 'Seal capsule');
+
+      expect(announceFn).toHaveBeenCalledTimes(2);
+      expect(announceFn).toHaveBeenCalledWith(expect.any(String), SECOND_ID);
+      expect(said(instance)).toContain('We asked for a notice to be emailed to Amara, Jordan.');
+      expect(said(instance)).toContain('It does not contain the link, so send that yourself.');
+      expect(said(instance)).not.toMatch(/We emailed|was sent/);
+      expect([...secureStore.keys()].filter((k) => k.startsWith('tc_recipient_token_'))).toHaveLength(2);
+      await press(instance, 'Share the link for Amara');
+      expect(shareFn).toHaveBeenCalledTimes(1);
+      expect(replace).not.toHaveBeenCalled();
+
+      await press(instance, 'Leave for now');
+      expect(replace).toHaveBeenCalledWith('/(app)/(tabs)/home');
+      expect([...secureStore.keys()].filter((k) => k.startsWith('tc_recipient_token_'))).toHaveLength(2);
+      expect(alertFn).not.toHaveBeenCalled();
+    });
+
+    it('without opting in, sends nothing and offers each link through the share sheet', async () => {
+      const { instance } = await renderSealable(two(), false);
+      await press(instance, 'Seal capsule');
+
+      expect(announceFn).not.toHaveBeenCalled();
+      await press(instance, 'Share the link for Jordan');
+      expect(shareFn).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining('/o/token-jordan#k2=') }));
+      expect(replace).not.toHaveBeenCalled();
+
+      await press(instance, 'I have the links');
+      // Asking is not removing.
+      expect(alertFn).toHaveBeenCalledWith('Remove these links from this phone?', expect.stringContaining('keep working'), expect.any(Array));
+      const [keep, remove] = alertFn.mock.calls[0]![2] as { text: string; style: string; onPress?: () => void }[];
+      expect(keep).toEqual({ text: 'Keep them', style: 'cancel' });
+      expect(secureStore.get(`tc_recipient_token_${mockUser.id}_${SECOND_ID}`)).toBe('token-jordan');
+      expect(replace).not.toHaveBeenCalled();
+
+      const patches = patchFn.mock.calls.length;
+      await act(async () => {
+        remove!.onPress!();
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      await flush();
+      expect(secureStore.has(`tc_recipient_token_${mockUser.id}_${SECOND_ID}`)).toBe(false);
+      expect(replace).toHaveBeenCalledWith('/(app)/(tabs)/home');
+      // Local removal only: no request that could touch the link.
+      expect(announceFn).not.toHaveBeenCalled();
+      expect(patchFn).toHaveBeenCalledTimes(patches);
+    });
+
+    it('reports a failed email truthfully and keeps manual sharing available', async () => {
+      announceFn.mockImplementation(async (_c: string, id: string, link: string) => {
+        if (id === SECOND_ID) throw new Error(`failed ${link}`);
+        return {};
+      });
+      const { instance } = await renderSealable(two(), true);
+      await press(instance, 'Seal capsule');
+
+      expect(said(instance)).toContain('We asked for a notice to be emailed to Amara.');
+      expect(said(instance)).toContain('We could not send Jordan a notice. Send the link yourself.');
+      expect(secureStore.get(`tc_recipient_token_${mockUser.id}_${SECOND_ID}`)).toBe('token-jordan');
+      await press(instance, 'Share the link for Jordan');
+      expect(shareFn).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps a failed share out of the error text and the console', async () => {
+      const spies = (['log', 'warn', 'error'] as const).map((m) => vi.spyOn(console, m));
+      shareFn.mockImplementation(async ({ message }: { message: string }) => {
+        throw new Error(`share failed ${message}`);
+      });
+      const { instance } = await renderSealable(two(), false);
+      await press(instance, 'Seal capsule');
+      await press(instance, 'Share the link for Amara');
+
+      const alerts = instance.root.findAllByType(Text).filter((n) => n.props.accessibilityRole === 'alert');
+      expect(alerts.map((n) => [n.props.children].flat().join(''))).toEqual(['Sharing did not work. Press and hold the link to copy it.']);
+      for (const spy of spies) {
+        expect(JSON.stringify(spy.mock.calls)).not.toContain('token-amara');
+        spy.mockRestore();
+      }
+    });
+
+    it('says which recipient has no link on this phone instead of reporting success', async () => {
+      secureStore.delete(`tc_recipient_token_${mockUser.id}_${SECOND_ID}`);
+      const { instance } = await renderSealable(two(), true);
+      await press(instance, 'Seal capsule');
+
+      expect(announceFn).toHaveBeenCalledTimes(1);
+      expect(said(instance)).toContain('This phone does not have a link for Jordan.');
+    });
+
+    it('a failed seal delivers nothing', async () => {
+      const { instance } = await renderSealable(two(), true);
+      sealFn.mockRejectedValue(new Error('network down'));
+      await press(instance, 'Seal capsule');
+
+      expect(announceFn).not.toHaveBeenCalled();
+      expect(said(instance)).not.toContain('Give them their link');
+    });
+  });
 });
+

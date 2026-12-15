@@ -1,7 +1,6 @@
 import type { ReceivedCapsule } from '@tc/contracts';
-import { useRouter } from 'expo-router';
 import { useCallback } from 'react';
-import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Alert, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { CapsuleRow } from '../../../src/components/capsule-row';
 import { EmptyState } from '../../../src/components/empty-state';
 import { ErrorState } from '../../../src/components/error-state';
@@ -34,21 +33,18 @@ const SECTION_HEADING: Record<ReceivedCapsule['section'], string> = {
  */
 export default function ReceivedTab() {
   const { state, retry } = useReceivedCapsules();
-  const router = useRouter();
-
-  const openCapsule = useCallback(
-    (id: string) => {
-      // E1.3.8 (capsule detail screen) has not been built yet. This is the
-      // route it is planned to provide — `app/(app)/capsule/[id].tsx`, per
-      // plan/STAGE-E-MOBILE-V1-E1.3-FINAL-READINESS-AUDIT.md's confirmed
-      // navigation structure (id-only param, pushed from Home/Received,
-      // not a tab). Pushing here now is structurally correct and will
-      // start working the moment that route file exists; it is not this
-      // ticket's job to create it.
-      router.push(`/(app)/capsule/${id}`);
-    },
-    [router],
-  );
+  /**
+   * There is nothing to navigate to: a received capsule opens only through its
+   * recipient link, which holds the access token and the key. The API stores
+   * neither, and `/capsules/:id` is for the owner. Web's Received offers no
+   * "open" either.
+   */
+  const explainOpening = useCallback(() => {
+    Alert.alert(
+      'Open it with your link',
+      'This capsule opens from the link the sender gave you. The link holds the key, so it cannot be opened from this list.',
+    );
+  }, []);
 
   return (
     <View style={styles.container}>
@@ -75,7 +71,7 @@ export default function ReceivedTab() {
                   {SECTION_HEADING[section]}
                 </Text>
                 {sectionItems.map((item) => (
-                  <CapsuleRow key={item.recipientId} item={fromReceivedCapsule(item)} onPress={openCapsule} />
+                  <CapsuleRow key={item.recipientId} item={fromReceivedCapsule(item)} onPress={explainOpening} />
                 ))}
               </View>
             );

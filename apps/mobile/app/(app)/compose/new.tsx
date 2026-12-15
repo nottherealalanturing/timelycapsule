@@ -4,6 +4,8 @@ import { StyleSheet, View } from 'react-native';
 import { ErrorState } from '../../../src/components/error-state';
 import { LoadingState } from '../../../src/components/loading-state';
 import { capsulesApi } from '../../../src/lib/api-client';
+import { useKeys } from '../../../src/lib/keys-context';
+import { useCreationBlocker } from '../../../src/lib/v2/protocol';
 import { colors } from '../../../src/lib/tokens';
 
 /**
@@ -17,10 +19,16 @@ import { colors } from '../../../src/lib/tokens';
  */
 export default function NewCapsuleScreen() {
   const router = useRouter();
+  const { keys } = useKeys();
+  const { blocker, refresh } = useCreationBlocker();
+  const older = keys?.kind === 'legacy';
+  const allowed = !older && blocker === null;
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
+    // Asked first, so a paused or older account never leaves an empty draft behind.
+    if (!allowed) return;
     let cancelled = false;
     capsulesApi
       .create({ type: 'personal' })
@@ -33,11 +41,16 @@ export default function NewCapsuleScreen() {
     return () => {
       cancelled = true;
     };
-  }, [router, attempt]);
+  }, [router, attempt, allowed]);
 
   return (
     <View style={styles.container}>
-      {failed ? (
+      {older || blocker ? (
+        <ErrorState
+          message={older ? 'This account uses older encryption, so it cannot write new capsules.' : blocker!}
+          onRetry={older ? undefined : refresh}
+        />
+      ) : failed ? (
         <ErrorState
           message="We couldn't start a new capsule."
           onRetry={() => {

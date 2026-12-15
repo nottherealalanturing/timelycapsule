@@ -2,10 +2,10 @@ import { and, eq, gt, ne } from 'drizzle-orm';
 import { Router, type Request } from 'express';
 import { Webhook, WebhookVerificationError } from 'svix';
 import type { Database } from '../../db/client.js';
-import { capsuleRecipients, capsules, users } from '../../db/schema/index.js';
+import { capsuleRecipients, capsules } from '../../db/schema/index.js';
 import { ApiError } from '../../lib/errors.js';
 import { logger } from '../../logger.js';
-import { writeNotification } from '../notifications/index.js';
+import { getNotifiableOwner, writeNotification } from '../notifications/index.js';
 import { countBouncesForAddress, markStateByProviderId } from './ledger.js';
 import { sendBounceAlert } from './service.js';
 
@@ -56,7 +56,7 @@ async function escalateBouncedAddress(db: Database, email: string): Promise<void
 
   for (const row of affected) {
     if (!row.ownerId) continue; // guest capsules have no email recipient to match this loop against anyway
-    const [owner] = await db.select({ email: users.email }).from(users).where(eq(users.id, row.ownerId)).limit(1);
+    const owner = await getNotifiableOwner(db, row.ownerId);
     if (!owner) continue;
 
     await db.update(capsuleRecipients).set({ status: 'bounced' }).where(eq(capsuleRecipients.id, row.recipientId));

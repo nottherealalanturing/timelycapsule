@@ -74,7 +74,7 @@ export function authRouter(db: Database): Router {
     validate({ body: GoogleOAuthRequestSchema }),
     async (req, res, next) => {
       try {
-        const { created, user, tokens } = await service.googleOAuth(
+        const { created, user, tokens, deletionCancelled } = await service.googleOAuth(
           db,
           req.body.idToken,
           deviceMeta(req),
@@ -83,7 +83,7 @@ export function authRouter(db: Database): Router {
           0,
           isCurrentClient(req),
         );
-        res.status(created ? 201 : 200).json({ user, tokens });
+        res.status(created ? 201 : 200).json({ user, tokens, ...(deletionCancelled ? { deletionCancelled } : {}) });
       } catch (err) {
         next(err);
       }

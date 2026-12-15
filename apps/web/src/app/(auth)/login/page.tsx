@@ -6,7 +6,7 @@ import { useRouter } from 'next/navigation';
 import { useState, type FormEvent } from 'react';
 import { GoogleSignInButton } from '../../../components/GoogleSignInButton';
 import { ApiClientError } from '../../../lib/api-client';
-import { useAuth } from '../../../lib/auth-context';
+import { DELETION_CANCELLED_KEY, useAuth } from '../../../lib/auth-context';
 
 export default function LoginPage() {
   const router = useRouter();
@@ -15,6 +15,20 @@ export default function LoginPage() {
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [cancelledNotice, setCancelledNotice] = useState(false);
+
+  /** Signing in during the 30 days cancels a pending deletion; say so before moving on. */
+  function proceed() {
+    let cancelled = false;
+    try {
+      cancelled = sessionStorage.getItem(DELETION_CANCELLED_KEY) === '1';
+      sessionStorage.removeItem(DELETION_CANCELLED_KEY);
+    } catch {
+      cancelled = false;
+    }
+    if (cancelled) setCancelledNotice(true);
+    else router.push('/home');
+  }
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
@@ -22,7 +36,7 @@ export default function LoginPage() {
     setLoading(true);
     try {
       await login({ email, password });
-      router.push('/home');
+      proceed();
     } catch (err) {
       // Generic message regardless of cause — no user enumeration (02-UX-DESIGN.md §5.2).
       setError(
@@ -39,10 +53,25 @@ export default function LoginPage() {
     setError(null);
     try {
       await googleOAuth(idToken);
-      router.push('/home');
+      proceed();
     } catch {
       setError('Invalid email or password.');
     }
+  }
+
+  if (cancelledNotice) {
+    return (
+      <div className="flex flex-col gap-4">
+        <h1 className="text-[length:var(--text-title)] leading-[var(--lh-heading)] text-foreground">Deletion cancelled</h1>
+        <p className="text-sm text-secondary">
+          You asked to delete your account, and signing in has cancelled that. Your account is active again, exactly as you
+          left it.
+        </p>
+        <Button onClick={() => router.push('/home')} className="w-fit">
+          Continue
+        </Button>
+      </div>
+    );
   }
 
   return (

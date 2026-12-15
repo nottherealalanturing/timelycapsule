@@ -2,7 +2,8 @@ import type { MediaItem } from '@tc/contracts';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { capsulesApi, mediaApi } from './api-client';
 import { describeEncloseFailure } from './api-error-copy';
-import { encloseMedia, randomIdempotencyKey, type EncloseStage } from './media-upload';
+import { encloseMedia, randomIdempotencyKey, type EncloseStage, type EncloseTarget } from './media-upload';
+import type { FileInfo } from './v2/letter';
 import type { PickedMedia } from './media-source';
 
 /**
@@ -48,7 +49,7 @@ export interface MediaEnclosuresController {
 
 /**
  * Owns the pending→attached lifecycle for one capsule's enclosures
- * (E1.4.7). `encryptForCapsule` is `null` until `useCapsuleCompose`'s
+ * (E1.4.7). `letter` is `null` until `useCapsuleCompose`'s
  * capsule key has resolved — the media UI only ever mounts once that
  * screen's `state.status === 'ready'`, so this is a type-safety guard, not
  * a reachable runtime gap in practice.
@@ -68,8 +69,13 @@ export interface MediaEnclosuresController {
  */
 export function useMediaEnclosures(
   capsuleId: string,
-  encryptForCapsule: ((bytes: Uint8Array) => Promise<Uint8Array>) | null,
+  letter: { encrypt: EncloseTarget['encrypt']; describe: (mediaId: string, info: FileInfo | null) => void } | null,
 ): MediaEnclosuresController {
+  // Read through a ref so a fresh object each render does not restart anything.
+  const letterRef = useRef(letter);
+  useEffect(() => {
+    letterRef.current = letter;
+  });
   const [items, setItems] = useState<MediaItem[]>([]);
   const [pending, setPending] = useState<PendingEnclosure[]>([]);
   const nextId = useRef(0);
@@ -116,9 +122,16 @@ export function useMediaEnclosures(
 
   const runEnclose = useCallback(
     async (id: number, media: PickedMedia, ticketIdempotencyKey: string) => {
-      if (!encryptForCapsule) return;
+      const writer = letterRef.current;
+      if (!writer) return;
       try {
-        await encloseMedia(capsuleId, media, ticketIdempotencyKey, encryptForCapsule, (progress) => {
+        const target: EncloseTarget = {
+          createTicket: mediaApi.createTicket,
+          complete: mediaApi.complete,
+          encrypt: writer.encrypt,
+          describe: writer.describe,
+        };
+        await encloseMedia(capsuleId, media, ticketIdempotencyKey, target, (progress) => {
           update(id, { stage: progress.stage, partsDone: progress.partsDone, partsTotal: progress.partsTotal, mediaId: progress.mediaId });
         });
         if (!mountedRef.current) return;
@@ -139,7 +152,7 @@ export function useMediaEnclosures(
         update(id, { stage: 'failed', error: problem.message, retryable: problem.retryable });
       }
     },
-    [capsuleId, encryptForCapsule, refresh, update],
+    [capsuleId, refresh, update],
   );
 
   const enclose = useCallback(
@@ -190,7 +203,10 @@ export function useMediaEnclosures(
       // "detach failed" UI to invent for what remains a rare edge case.
       void mediaApi
         .delete(item.id)
-        .then(refresh)
+        .then(() => {
+          letterRef.current?.describe(item.id, null);
+          return refresh();
+        })
         .catch(() => {});
     },
     [refresh],

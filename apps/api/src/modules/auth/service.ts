@@ -166,7 +166,9 @@ export async function login(
   // dependency (modules/settings imports back from modules/auth for
   // verifyPassword) — same reasoning as T-17's purgeCapsuleNow.
   let effectiveUser = user;
+  let deletionCancelled = false;
   if (user.status === 'pending_deletion') {
+    deletionCancelled = true;
     const { cancelAccountDeletion } = await import('../settings/index.js');
     await cancelAccountDeletion(db, user.id);
     const [refreshed] = await db.select().from(users).where(eq(users.id, user.id)).limit(1);
@@ -176,7 +178,7 @@ export async function login(
   const { tokens } = await createSession(db, user.id, meta);
   await db.update(users).set({ lastActiveAt: new Date() }).where(eq(users.id, user.id));
 
-  return { user: toUserResponse(effectiveUser), tokens };
+  return { user: toUserResponse(effectiveUser), tokens, ...(deletionCancelled ? { deletionCancelled } : {}) };
 }
 
 /**
@@ -277,6 +279,16 @@ export async function googleOAuth(
   }
   if (!created) assertClientMayUseAccount(currentClient, user.cryptoVersion);
 
+  // Signing in again is what cancels a pending account deletion, with a password or with Google alike.
+  let deletionCancelled = false;
+  if (user.status === 'pending_deletion') {
+    deletionCancelled = true;
+    const { cancelAccountDeletion } = await import('../settings/index.js');
+    await cancelAccountDeletion(db, user.id);
+    const [refreshed] = await db.select().from(users).where(eq(users.id, user.id)).limit(1);
+    user = refreshed!;
+  }
+
   await claimGuestSession(db, user.id, guestToken);
 
   if (await isNewDevice(db, user.id, meta)) {
@@ -286,7 +298,7 @@ export async function googleOAuth(
   const { tokens } = await createSession(db, user.id, meta);
   await db.update(users).set({ lastActiveAt: new Date() }).where(eq(users.id, user.id));
 
-  return { created, user: toUserResponse(user), tokens };
+  return { created, user: toUserResponse(user), tokens, ...(deletionCancelled ? { deletionCancelled } : {}) };
 }
 
 export async function refresh(db: Database, refreshToken: string): Promise<{ tokens: IssuedTokens }> {

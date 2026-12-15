@@ -22,9 +22,11 @@ vi.mock('react-native', () => ({
   Text: 'Text',
   Pressable: 'Pressable',
   ScrollView: 'ScrollView',
+  Alert: { alert: (...args: unknown[]) => alert(...args) },
   StyleSheet: { create: (styles: unknown) => styles },
 }));
 
+const alert = vi.fn();
 const push = vi.fn();
 vi.mock('expo-router', () => ({ useRouter: () => ({ push }) }));
 
@@ -75,6 +77,7 @@ function renderScreen(): TestRenderer.ReactTestRenderer {
 
 beforeEach(() => {
   push.mockReset();
+  alert.mockReset();
   retry.mockReset();
   mockState = { status: 'loading' };
 });
@@ -143,17 +146,14 @@ describe('ReceivedTab', () => {
     expect(texts(instance)).toContain('Untitled capsule');
   });
 
-  it('pressing a row navigates using the mapper-normalized id (capsuleId, not recipientId)', () => {
-    mockState = {
-      status: 'ready',
-      items: [receivedItem({ capsuleId: '99999999-9999-9999-9999-999999999999' })],
-    };
+  it('pressing a row explains that the link opens it, and never goes to the owner-only capsule screen', () => {
+    mockState = { status: 'ready', items: [receivedItem({ section: 'waiting' })] };
     const instance = renderScreen();
-    const row = instance.root.findByType(Pressable);
     act(() => {
-      row.props.onPress();
+      instance.root.findByType(Pressable).props.onPress();
     });
-    expect(push).toHaveBeenCalledWith('/(app)/capsule/99999999-9999-9999-9999-999999999999');
+    expect(alert).toHaveBeenCalledWith('Open it with your link', expect.stringContaining('link the sender gave you'));
+    expect(push).not.toHaveBeenCalled();
   });
 
   it('exposes each section heading with accessibilityRole="header" so a screen reader can navigate by heading', () => {

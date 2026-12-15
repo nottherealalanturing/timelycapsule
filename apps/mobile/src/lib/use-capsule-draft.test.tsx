@@ -14,10 +14,12 @@ vi.mock('react-native', () => ({ Platform: { OS: 'ios' } }));
 // token-store.ts (imported transitively via the real api-client.ts module
 // above) uses expo-secure-store, which pulls in expo-modules-core's native
 // bootstrapping — irrelevant here and not runnable under vitest.
+const setItem = vi.fn(async (_key: string, _value: string) => {});
+const deleteItem = vi.fn(async (_key: string) => {});
 vi.mock('expo-secure-store', () => ({
   getItemAsync: vi.fn(async () => null),
-  setItemAsync: vi.fn(async () => {}),
-  deleteItemAsync: vi.fn(async () => {}),
+  setItemAsync: (key: string, value: string) => setItem(key, value),
+  deleteItemAsync: (key: string) => deleteItem(key),
 }));
 
 const get = vi.fn();
@@ -119,7 +121,7 @@ beforeEach(() => {
 });
 
 function Harness({ id, onReady }: { id: string; onReady: (v: ReturnType<typeof useCapsuleDraft>) => void }) {
-  const value = useCapsuleDraft(id);
+  const value = useCapsuleDraft(id, 'acct');
   onReady(value);
   return null;
 }
@@ -241,6 +243,40 @@ describe('useCapsuleDraft', () => {
       const state = h.current.state as CapsuleDraftState & { status: 'ready' };
       expect(state.recipients).toHaveLength(1);
       expect(state.recipients[0]!.email).toBe('amara@example.com');
+    });
+
+    it('keeps the one-time access token under the recipient it was issued for', async () => {
+      get.mockResolvedValue({ capsule: capsuleFixture() });
+      recipientsList.mockResolvedValue({ data: [] });
+      const h = await render();
+
+      const first = recipientFixture({ id: 'r-first', email: 'amara@example.com' });
+      const second = recipientFixture({ id: 'r-second', email: 'jordan@example.com' });
+      recipientsCreate.mockResolvedValueOnce({ recipient: first, accessToken: 'token-first' });
+      await h.act(() => h.current.addRecipient({ email: 'amara@example.com' }));
+      recipientsCreate.mockResolvedValueOnce({ recipient: second, accessToken: 'token-second' });
+      await h.act(() => h.current.addRecipient({ email: 'jordan@example.com' }));
+
+      expect(setItem).toHaveBeenCalledWith('tc_recipient_token_acct_r-first', 'token-first');
+      expect(setItem).toHaveBeenCalledWith('tc_recipient_token_acct_r-second', 'token-second');
+      expect(JSON.stringify(h.current.state)).not.toContain('token-first');
+
+      recipientsDelete.mockResolvedValue(undefined);
+      await h.act(() => h.current.removeRecipient('r-first'));
+      expect(deleteItem).toHaveBeenCalledWith('tc_recipient_token_acct_r-first');
+    });
+
+    it('says so, without the token, when this phone cannot keep it', async () => {
+      get.mockResolvedValue({ capsule: capsuleFixture() });
+      recipientsList.mockResolvedValue({ data: [] });
+      const h = await render();
+
+      setItem.mockRejectedValueOnce(new Error('keystore failed for secret-token'));
+      recipientsCreate.mockResolvedValue({ recipient: recipientFixture(), accessToken: 'secret-token' });
+      await h.act(() => h.current.addRecipient({ email: 'amara@example.com' }));
+
+      expect(h.current.recipientError).toContain('could not keep their link');
+      expect(h.current.recipientError).not.toContain('secret-token');
     });
 
     it('sets a specific message for a duplicate recipient, and a generic one otherwise', async () => {

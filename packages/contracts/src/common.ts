@@ -27,6 +27,7 @@ export const ERROR_CODES = [
   // T-08 capsules
   'capsule_sealed',
   'capsule_withdrawn',
+  'replies_closed',
   'unlock_in_past',
   'quota_exceeded',
   'plan_required',

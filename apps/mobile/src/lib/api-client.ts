@@ -1,4 +1,26 @@
 import {
+  ClaimGuestResponseSchema,
+  CommitKeyChangeResponseSchema,
+  CreateGuestCapsuleRequestSchema,
+  GuestCapsuleResponseSchema,
+  GuestSessionResponseSchema,
+  KeyNonceResponseSchema,
+  KeysetResponseSchema,
+  PatchGuestCapsuleRequestSchema,
+  PendingKeysetResponseSchema,
+  PROTOCOL_HEADER,
+  PROTOCOL_VERSION,
+  ProtocolStateSchema,
+  ReplyListResponseSchema,
+  ReplySchema,
+  SenderWriteReplyRequestSchema,
+  SignupRequestSchema,
+  WriteReplyRequestSchema,
+  type ClaimGuestRequest,
+  type CreateGuestCapsuleRequest,
+  type KeysetUploadWire,
+  type PatchGuestCapsuleRequest,
+  type SignupRequest,
   AuthResponseSchema,
   CapsuleListResponseSchema,
   CapsuleResponseSchema,
@@ -8,6 +30,8 @@ import {
   CreateMediaTicketResponseSchema,
   CreateRecipientRequestSchema,
   CreateRecipientResponseSchema,
+  DeleteAccountResponseSchema,
+  DeletionPreviewResponseSchema,
   LoginRequestSchema,
   LogoutRequestSchema,
   MeResponseSchema,
@@ -40,6 +64,7 @@ import {
 import { Platform } from 'react-native';
 import { z } from 'zod';
 import { clearTokens, getTokens, setTokens } from './token-store';
+import type { KeysApi } from './v2/account-keys';
 
 /**
  * Mobile equivalent of apps/web/src/lib/api-client.ts, scoped to only the
@@ -59,43 +84,54 @@ import { clearTokens, getTokens, setTokens } from './token-store';
  * EXPO_PUBLIC_API_URL always wins when set.
  */
 const DEV_API_URL = Platform.OS === 'android' ? 'http://10.0.2.2:4001/v1' : 'http://localhost:4001/v1';
-const API_URL = process.env.EXPO_PUBLIC_API_URL ?? DEV_API_URL;
+/**
+ * A release build must never fall back to a development address, so without the variable it talks to production.
+ * Development builds keep the local address.
+ */
+const PRODUCTION_API_URL = 'https://api.timelycapsule.com/v1';
+const IS_RELEASE = typeof __DEV__ !== 'undefined' && !__DEV__;
+export const API_URL = process.env.EXPO_PUBLIC_API_URL ?? (IS_RELEASE ? PRODUCTION_API_URL : DEV_API_URL);
 
 export class ApiClientError extends Error {
   constructor(
     public readonly code: string,
     message: string,
     public readonly status: number,
+    /** The envelope's `details`, when the API sent one (for example `{ sealType }` on `seal_not_satisfied`). */
+    public readonly details?: unknown,
   ) {
     super(message);
     this.name = 'ApiClientError';
   }
 }
 
-let refreshInFlight: Promise<boolean> | null = null;
+/** `unreachable` is no verdict on the session: the tokens are kept for the next try. */
+type Refresh = 'ok' | 'rejected' | 'unreachable';
 
-async function tryRefresh(): Promise<boolean> {
+let refreshInFlight: Promise<Refresh> | null = null;
+
+async function tryRefresh(): Promise<Refresh> {
   const tokens = await getTokens();
-  if (!tokens) return false;
+  if (!tokens) return 'rejected';
 
   if (!refreshInFlight) {
     refreshInFlight = (async () => {
       try {
         const res = await fetch(`${API_URL}/auth/refresh`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', [PROTOCOL_HEADER]: PROTOCOL_VERSION },
           body: JSON.stringify({ refreshToken: tokens.refreshToken }),
         });
-        if (!res.ok) {
+        if (res.status === 401 || res.status === 403) {
           await clearTokens();
-          return false;
+          return 'rejected';
         }
+        if (!res.ok) return 'unreachable';
         const body = RefreshResponseSchema.parse(await res.json());
         await setTokens(body.tokens);
-        return true;
+        return 'ok';
       } catch {
-        await clearTokens();
-        return false;
+        return 'unreachable';
       } finally {
         refreshInFlight = null;
       }
@@ -116,12 +152,19 @@ interface RequestOptions {
    * middleware's own "honored, not required" design.
    */
   idempotencyKey?: string;
+  /** A guest session token; used instead of the account's. */
+  bearer?: string;
   _retried?: boolean;
 }
 
 async function request<T>(path: string, schema: z.ZodType<T>, options: RequestOptions = {}): Promise<T> {
-  const { method = 'GET', body, auth = false, idempotencyKey, _retried = false } = options;
-  const headers: Record<string, string> = { 'Content-Type': 'application/json', 'X-Platform': 'ios' };
+  const { method = 'GET', body, auth = false, idempotencyKey, bearer, _retried = false } = options;
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    'X-Platform': Platform.OS === 'android' ? 'android' : 'ios',
+    [PROTOCOL_HEADER]: PROTOCOL_VERSION,
+  };
+  if (bearer) headers.Authorization = `Bearer ${bearer}`;
   if (idempotencyKey) headers['Idempotency-Key'] = idempotencyKey;
 
   if (auth) {
@@ -145,16 +188,19 @@ async function request<T>(path: string, schema: z.ZodType<T>, options: RequestOp
 
   if (res.status === 401 && auth && !_retried) {
     const refreshed = await tryRefresh();
-    if (refreshed) {
+    if (refreshed === 'ok') {
       return request(path, schema, { ...options, _retried: true });
+    }
+    if (refreshed === 'unreachable') {
+      throw new ApiClientError('network_error', 'Could not reach the server. Check your connection.', 0);
     }
   }
 
   if (!res.ok) {
     const raw = await res.json().catch(() => null);
-    const loose = raw as { error?: { code?: unknown; message?: unknown } } | null;
+    const loose = raw as { error?: { code?: unknown; message?: unknown; details?: unknown } } | null;
     if (typeof loose?.error?.code === 'string' && typeof loose.error.message === 'string') {
-      throw new ApiClientError(loose.error.code, loose.error.message, res.status);
+      throw new ApiClientError(loose.error.code, loose.error.message, res.status, loose.error.details);
     }
     throw new ApiClientError('internal_error', 'Something went wrong', res.status);
   }
@@ -166,11 +212,18 @@ async function request<T>(path: string, schema: z.ZodType<T>, options: RequestOp
 }
 
 export const authApi = {
+  signup: (input: SignupRequest) => request('/auth/signup', AuthResponseSchema, { method: 'POST', body: SignupRequestSchema.parse(input) }),
+
   login: (input: LoginRequest) => request('/auth/login', AuthResponseSchema, { method: 'POST', body: LoginRequestSchema.parse(input) }),
 
   logout: () => request('/auth/logout', z.void(), { method: 'POST', auth: true, body: LogoutRequestSchema.parse({}) }),
 
   getMe: () => request('/me', MeResponseSchema, { auth: true }),
+
+  getDeletionPreview: () => request('/me/deletion-preview', DeletionPreviewResponseSchema, { auth: true }),
+
+  deleteAccount: (input: { password: string }) =>
+    request('/me', DeleteAccountResponseSchema, { method: 'DELETE', auth: true, body: input }),
 };
 
 /**
@@ -249,8 +302,19 @@ export const capsulesApi = {
    * gap the E1.4 readiness audit's §7.5 flagged web itself as never closing
    * (web sends no Idempotency-Key on any request, seal included).
    */
-  seal: (id: string, idempotencyKey: string) =>
-    request(`/capsules/${id}/seal`, CapsuleResponseSchema, { method: 'POST', auth: true, idempotencyKey }),
+  seal: (id: string, baseContentSha256: string, idempotencyKey: string) =>
+    request(`/capsules/${id}/seal`, CapsuleResponseSchema, { method: 'POST', auth: true, idempotencyKey, body: { baseContentSha256 } }),
+
+  withdraw: (id: string) => request(`/capsules/${id}/withdraw`, CapsuleResponseSchema, { method: 'POST', auth: true, body: {} }),
+
+  trash: (id: string) => request(`/capsules/${id}/trash`, CapsuleResponseSchema, { method: 'POST', auth: true, body: {} }),
+
+  reply: (id: string, recipientId: string, message: { messageId: string; bodyEnc: string }) =>
+    request(`/capsules/${id}/replies`, z.object({ reply: ReplySchema }), {
+      method: 'POST',
+      auth: true,
+      body: SenderWriteReplyRequestSchema.parse({ recipientId, ...message }),
+    }),
 };
 
 /**
@@ -258,11 +322,9 @@ export const capsulesApi = {
  * same `POST`/`DELETE /capsules/:id/recipients[/:id]` contracts web's
  * `AddresseeBeat.tsx` already calls, unchanged. `create`'s response
  * includes a one-time `accessToken` (the raw, never-stored-again recipient
- * link token) that this ticket has no use for yet — announcing a link is
- * E1.4.8's job (Seal), once a capsule is actually sealed — so it is simply
- * left unused by callers rather than discarded here; the full response is
- * still returned in case a future ticket needs it without re-deriving the
- * contract.
+ * link token), kept by `recipient-links.ts` until the link is delivered.
+ * `announce` sends a notice without the link: the API accepts it only once the
+ * capsule is sealed with `announceOnSeal` set.
  */
 export const recipientsApi = {
   create: (capsuleId: string, input: CreateRecipientRequest) =>
@@ -274,6 +336,10 @@ export const recipientsApi = {
 
   delete: (capsuleId: string, recipientId: string) =>
     request(`/capsules/${capsuleId}/recipients/${recipientId}`, z.void(), { method: 'DELETE', auth: true }),
+
+  /** A notice only: the link stays on this phone and the owner sends it. */
+  announce: (capsuleId: string, recipientId: string) =>
+    request(`/capsules/${capsuleId}/recipients/${recipientId}/announce`, z.object({}), { method: 'POST', auth: true }),
 };
 
 /**
@@ -390,4 +456,61 @@ export const revealApi = {
    * strict — is exactly what web itself does and is both safe and correct.
    */
   confirmRead: (token: string) => request(`/r/${token}/confirm-read`, z.void(), { method: 'POST', body: {} }),
+
+  listReplies: (token: string) => request(`/r/${token}/replies`, ReplyListResponseSchema),
+
+  reply: (token: string, message: { messageId: string; bodyEnc: string }) =>
+    request(`/r/${token}/replies`, z.object({ reply: ReplySchema }), { method: 'POST', body: WriteReplyRequestSchema.parse(message) }),
+};
+
+/** Public: what the server accepts. A server without this endpoint is an older one. */
+export const systemApi = {
+  protocol: () => request('/system/protocol', ProtocolStateSchema),
+};
+
+export const keysApi: KeysApi = {
+  get: async (sinceEpoch) =>
+    (await request(`/keys${sinceEpoch ? `?since=${sinceEpoch}` : ''}`, KeysetResponseSchema, { auth: true })).keyset,
+  nonce: (purpose) => request('/keys/nonce', KeyNonceResponseSchema, { method: 'POST', auth: true, body: { purpose } }),
+  register: async (upload: KeysetUploadWire, signature) => {
+    const { keyset } = await request('/keys', KeysetResponseSchema, { method: 'POST', auth: true, body: { upload, signature } });
+    if (!keyset) throw new ApiClientError('internal_error', 'Something went wrong', 500);
+    return keyset;
+  },
+  emailCode: async () => void (await request('/keys/email-code', z.object({}), { method: 'POST', auth: true, body: {} })),
+  stage: async (upload, reauth, emailCode) =>
+    void (await request('/keys/pending', z.object({}), { method: 'POST', auth: true, body: { upload, reauth, emailCode } })),
+  pending: async () => (await request('/keys/pending', PendingKeysetResponseSchema, { auth: true })).pending?.upload ?? null,
+  cancel: () => request('/keys/pending', z.void(), { method: 'DELETE', auth: true }),
+  commit: async (signature, newKeySignature) =>
+    void (await request('/keys/pending/commit', CommitKeyChangeResponseSchema, {
+      method: 'POST',
+      auth: true,
+      body: { signature, newKeySignature },
+    })),
+};
+
+export const guestApi = {
+  createSession: () => request('/guest/sessions', GuestSessionResponseSchema, { method: 'POST', body: {} }),
+  createCapsule: (bearer: string, input: CreateGuestCapsuleRequest) =>
+    request('/guest/capsules', GuestCapsuleResponseSchema, { method: 'POST', bearer, body: CreateGuestCapsuleRequestSchema.parse(input) }),
+  patchCapsule: (bearer: string, id: string, input: PatchGuestCapsuleRequest) =>
+    request(`/guest/capsules/${id}`, GuestCapsuleResponseSchema, { method: 'PATCH', bearer, body: PatchGuestCapsuleRequestSchema.parse(input) }),
+  getCapsule: (bearer: string, id: string) => request(`/guest/capsules/${id}`, GuestCapsuleResponseSchema, { bearer }),
+  sealCapsule: (bearer: string, id: string, baseContentSha256: string) =>
+    request(`/guest/capsules/${id}/seal`, GuestCapsuleResponseSchema, { method: 'POST', bearer, body: { baseContentSha256 } }),
+  claim: (input: ClaimGuestRequest) => request('/guest/claim', ClaimGuestResponseSchema, { method: 'POST', auth: true, body: input }),
+  media: {
+    list: (bearer: string, id: string) => request(`/guest/capsules/${id}/media`, MediaListResponseSchema, { bearer }),
+    createTicket: (bearer: string, id: string, input: CreateMediaTicketRequest) =>
+      request(`/guest/capsules/${id}/media/tickets`, CreateMediaTicketResponseSchema, {
+        method: 'POST',
+        bearer,
+        body: CreateMediaTicketRequestSchema.parse(input),
+      }),
+    complete: (bearer: string, mediaId: string, input: CompleteMediaRequest) =>
+      request(`/guest/media/${mediaId}/complete`, MediaResponseSchema, { method: 'POST', bearer, body: CompleteMediaRequestSchema.parse(input) }),
+    delete: (bearer: string, mediaId: string) => request(`/guest/media/${mediaId}`, z.void(), { method: 'DELETE', bearer }),
+    view: (bearer: string, mediaId: string) => request(`/guest/media/${mediaId}/view`, MediaViewResponseSchema, { bearer }),
+  },
 };

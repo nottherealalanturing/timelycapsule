@@ -1,2 +1,2 @@
 export { settingsRouter } from './routes.js';
-export { cancelAccountDeletion } from './service.js';
+export { cancelAccountDeletion, purgeAccount } from './account-deletion.js';

@@ -39,12 +39,15 @@ vi.mock('./local-draft-store', () => ({
 }));
 
 const { AuthProvider, useAuth } = await import('./auth-context');
-const { MasterKeyProvider, useMasterKey } = await import('./master-key-context');
+const { KeysProvider, useKeys } = await import('./keys-context');
 const { getTokens } = await import('./token-store');
+const { saveRecipientToken } = await import('./recipient-token-store');
+const { ApiClientError } = await import('./api-client');
 
 function Harness({ onReady }: { onReady: (v: ReturnType<typeof useAuth> & { masterKey: Uint8Array | null }) => void }) {
   const auth = useAuth();
-  const { masterKey } = useMasterKey();
+  const { keys } = useKeys();
+  const masterKey = keys?.kind === 'legacy' ? keys.masterKey : null;
   onReady({ ...auth, masterKey });
   return null;
 }
@@ -55,11 +58,11 @@ async function render() {
   let latest!: Handle;
   await act(async () => {
     TestRenderer.create(
-      <MasterKeyProvider>
+      <KeysProvider>
         <AuthProvider>
           <Harness onReady={(v) => (latest = v)} />
         </AuthProvider>
-      </MasterKeyProvider>,
+      </KeysProvider>,
     );
   });
   return {
@@ -117,7 +120,7 @@ describe('auth-context.tsx', () => {
   it('treats an invalid/expired session as logged out and clears tokens', async () => {
     secureStore.set('tc_access_token', 'a1');
     secureStore.set('tc_refresh_token', 'r1');
-    getMe.mockRejectedValue(new Error('401'));
+    getMe.mockRejectedValue(new ApiClientError('unauthorized', 'no', 401));
     const h = await render();
     expect(h.current.authState).toBe('unauthenticated');
     expect(await getTokens()).toBeNull();
@@ -229,4 +232,62 @@ describe('auth-context.tsx', () => {
       expect(deleteAllLocalDraftsForAccountFn).toHaveBeenCalledWith(user.id);
     });
   });
+
+  describe('saved recipient links', () => {
+    const OWN = `tc_recipient_token_${user.id}_r1`;
+    const OTHER = 'tc_recipient_token_other-account_r1';
+
+    async function signedIn() {
+      secureStore.clear();
+      secureStore.set('tc_access_token', 'access');
+      secureStore.set('tc_refresh_token', 'refresh');
+      await saveRecipientToken(user.id, 'r1', 'own-token');
+      await saveRecipientToken('other-account', 'r1', 'other-token');
+    }
+
+    it('keeps them across an app restart, and logout removes only this account\'s', async () => {
+      await signedIn();
+      getMe.mockResolvedValue({ user });
+      const h = await render();
+      expect(secureStore.get(OWN)).toBe('own-token');
+
+      logout.mockResolvedValue(undefined);
+      await h.act(() => h.current.logout());
+      await h.act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+
+      expect(secureStore.has(OWN)).toBe(false);
+      expect(secureStore.get(OTHER)).toBe('other-token');
+    });
+
+    it('removes them on a forced sign-out', async () => {
+      await signedIn();
+      getMe.mockResolvedValueOnce({ user });
+      const h = await render();
+
+      getMe.mockRejectedValueOnce(new ApiClientError('unauthorized', 'revoked', 401));
+      await h.act(() => h.current.refreshUser());
+      await h.act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+
+      expect(secureStore.has(OWN)).toBe(false);
+    });
+
+    it('keeps the session tokens when the server cannot be reached at startup', async () => {
+      await signedIn();
+      const before = await getTokens();
+      getMe.mockRejectedValue(new ApiClientError('network_error', 'offline', 0));
+      await render();
+
+      expect(await getTokens()).toEqual(before);
+    });
+
+    it('keeps them when the session check fails at startup (for example, no network)', async () => {
+      await signedIn();
+      getMe.mockRejectedValue(new Error('network down'));
+      const h = await render();
+
+      expect(h.current.authState).toBe('unauthenticated');
+      expect(secureStore.get(OWN)).toBe('own-token');
+    });
+  });
 });
+

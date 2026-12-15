@@ -69,7 +69,7 @@ function Harness({
   encryptForCapsule: ((bytes: Uint8Array) => Promise<Uint8Array>) | null;
   onReady: (v: ReturnType<typeof useMediaEnclosures>) => void;
 }) {
-  const value = useMediaEnclosures(capsuleId, encryptForCapsule);
+  const value = useMediaEnclosures(capsuleId, encryptForCapsule ? { encrypt: (_mediaId, bytes) => encryptForCapsule(bytes), describe: () => {} } : null);
   onReady(value);
   return null;
 }

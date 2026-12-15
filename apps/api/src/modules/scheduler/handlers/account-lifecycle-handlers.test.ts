@@ -6,7 +6,7 @@ import { db, pool } from '../../../db/client.js';
 import { capsules, mediaItems, outboundMessages, scheduledActions, users } from '../../../db/schema/index.js';
 import { systemClock } from '../../../lib/clock.js';
 import { getStorageAdapter } from '../../media/index.js';
-import { createTestCapsule, createTestUser, insertScheduledAction } from '../test-helpers.js';
+import { createTestCapsule, createTestRecipient, createTestUser, insertScheduledAction } from '../test-helpers.js';
 import { accountPurgeHandler } from './account-purge.js';
 import { dataExportHandler } from './data-export.js';
 import { runAction } from './dispatch.js';
@@ -30,18 +30,18 @@ describe('account lifecycle handlers (T-18)', () => {
   });
 
   describe('accountPurgeHandler (F8)', () => {
-    it('anonymizes "deliver" capsules and hard-deletes the user', async () => {
-      const user = await createTestUser(db, { status: 'pending_deletion', deletionRequestedAt: new Date() });
+    it('detaches a sealed capsule that has a recipient, then removes the user (full coverage: settings/account-deletion.test.ts)', async () => {
+      const user = await createTestUser(db, { status: 'pending_deletion', deletionRequestedAt: new Date(Date.now() - 31 * 24 * 60 * 60 * 1000) });
       trackedUserIds.push(user.id);
-      const deliverCapsule = await createTestCapsule(db, user.id, { state: 'sealed', deletionDecision: 'deliver' });
+      const kept = await createTestCapsule(db, user.id, { state: 'sealed' });
+      await createTestRecipient(db, kept.id);
       const action = await insertScheduledAction(db, { kind: 'account_purge', subjectId: user.id, runAt: new Date() });
 
       await runAction(db, systemClock, { actionId: action.id, subjectId: user.id }, accountPurgeHandler);
 
-      const [capsuleAfter] = await db.select().from(capsules).where(eq(capsules.id, deliverCapsule.id));
+      const [capsuleAfter] = await db.select().from(capsules).where(eq(capsules.id, kept.id));
       expect(capsuleAfter?.ownerId).toBeNull();
-      expect(capsuleAfter?.deletionDecision).toBeNull();
-
+      expect(capsuleAfter?.ownerDeletedAt).not.toBeNull();
       expect(await loadUser(user.id)).toBeUndefined();
     });
 

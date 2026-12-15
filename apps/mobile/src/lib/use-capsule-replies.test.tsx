@@ -45,7 +45,8 @@ function Harness({
   capsuleKey: Uint8Array | null;
   onReady: (v: ReturnType<typeof useCapsuleReplies>) => void;
 }) {
-  const value = useCapsuleReplies(capsuleId, capsuleKey);
+  // The older reply format, which these fixtures write; the current one is covered by the library's own tests.
+  const value = useCapsuleReplies(capsuleId, capsuleKey, true);
   onReady(value);
   return null;
 }

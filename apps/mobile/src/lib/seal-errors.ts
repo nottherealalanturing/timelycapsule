@@ -52,6 +52,25 @@ export function describeSealFailure(error: unknown): SealProblem {
         retryable: false,
       };
 
+    case 'creation_paused':
+      return { message: 'New capsules are paused for the moment. Your letter is saved and can be sealed later.', retryable: true };
+
+    case 'v2_not_enabled':
+      return { message: 'Sealing from the app is not available yet. Your letter is saved.', retryable: false };
+
+    case 'client_upgrade_required':
+      return { message: 'Update the app to seal this capsule.', retryable: false };
+
+    case 'keys_required':
+    case 'account_upgrade_required':
+      return { message: 'This account has no keys on the current format, so it cannot seal.', retryable: false };
+
+    case 'stale_write':
+      return { message: 'This capsule was changed somewhere else. Open it again before sealing.', retryable: false };
+
+    case 'content_format_rejected':
+      return { message: 'The server did not accept the format of this letter. Nothing was sealed.', retryable: false };
+
     case 'capsule_withdrawn':
       return {
         message: 'This capsule was withdrawn and cannot be sealed again.',

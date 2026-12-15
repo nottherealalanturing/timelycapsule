@@ -7,7 +7,7 @@ import { act } from 'react';
 import { Pressable, Text, TouchableOpacity } from 'react-native';
 import TestRenderer from 'react-test-renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { LetterEnvelope } from '../lib/capsule-crypto';
+import type { LetterEnvelope } from '../lib/letter-envelope';
 import { space } from '../lib/tokens';
 
 /**
@@ -22,7 +22,19 @@ vi.mock('react-native', () => ({
   Pressable: 'Pressable',
   TouchableOpacity: 'TouchableOpacity',
   ScrollView: 'ScrollView',
+  Share: { share: vi.fn() },
   StyleSheet: { create: (styles: unknown) => styles },
+  Alert: { alert: vi.fn() },
+}));
+
+const secureStore = new Map<string, string>();
+vi.mock('expo-secure-store', () => ({
+  getItemAsync: async (key: string) => secureStore.get(key) ?? null,
+  setItemAsync: async (key: string, value: string) => void secureStore.set(key, value),
+  deleteItemAsync: async (key: string) => void secureStore.delete(key),
+}));
+vi.mock('../lib/auth-context', () => ({
+  useAuth: () => ({ user: { id: 'acct', displayName: 'Sender' } }),
 }));
 
 const back = vi.fn();
@@ -40,17 +52,31 @@ const get = vi.fn();
 const recipients = vi.fn();
 const replies = vi.fn();
 vi.mock('../lib/api-client', () => ({
+  API_URL: 'http://localhost:4001/v1',
   capsulesApi: {
     get: (...args: unknown[]) => get(...args),
     recipients: (...args: unknown[]) => recipients(...args),
     replies: (...args: unknown[]) => replies(...args),
+    media: async () => ({ data: [] }),
+    withdraw: vi.fn(),
+    trash: vi.fn(),
   },
+  mediaApi: { view: vi.fn() },
 }));
 
 let mockMasterKey: Uint8Array | null = null;
-vi.mock('../lib/master-key-context', () => ({
-  useMasterKey: () => ({ masterKey: mockMasterKey }),
+// An older account: its capsules are written in the older format these fixtures build.
+let cachedKeys: { kind: 'legacy'; userId: string; masterKey: Uint8Array } | null = null;
+vi.mock('../lib/keys-context', () => ({
+  useKeys: () => {
+    if (!mockMasterKey) return { keys: null };
+    if (cachedKeys?.masterKey !== mockMasterKey) cachedKeys = { kind: 'legacy', userId: 'acct', masterKey: mockMasterKey };
+    return { keys: cachedKeys };
+  },
 }));
+vi.mock('../lib/binary-transfer', () => ({ downloadBytes: vi.fn() }));
+vi.mock('../components/enclosure-viewer', () => ({ EnclosureViewer: () => null }));
+vi.mock('../components/reply-box', () => ({ ReplyBox: () => null }));
 
 // capsule-crypto.ts, capsule-detail-state.ts, capsule-row-model.ts, tokens.ts,
 // and the loading/empty/error primitives are all real — this is a genuine
@@ -347,7 +373,7 @@ describe('CapsuleDetailScreen', () => {
     expect(rendered).not.toMatch(/masterKey|capsuleKey|AES-GCM|Argon2id/i);
   });
 
-  it('never imports SecureStore, AsyncStorage, the token store, or the raw @tc/crypto package — the master key path is exclusively useMasterKey()', () => {
+  it('never imports SecureStore, AsyncStorage, the token store, or the raw @tc/crypto package — the account keys come only from useKeys()', () => {
     const here = dirname(fileURLToPath(import.meta.url));
     const source = readFileSync(join(here, '../../app/(app)/capsule/[id].tsx'), 'utf-8');
     const importLines = source
@@ -355,7 +381,7 @@ describe('CapsuleDetailScreen', () => {
       .filter((line) => line.trim().startsWith('import '))
       .join('\n');
     expect(importLines).not.toMatch(/expo-secure-store|AsyncStorage|token-store|@tc\/crypto/);
-    expect(importLines).toMatch(/master-key-context/);
+    expect(importLines).toMatch(/keys-context/);
   });
 
   describe('recipients section (E1.3.9)', () => {
@@ -876,4 +902,38 @@ describe('CapsuleDetailScreen', () => {
       expect(paddingTop).toBe(40 + space[4]);
     });
   });
+
+  describe('links not yet handed over', () => {
+    const KEY = 'tc_recipient_token_acct_33333333-3333-3333-3333-333333333333';
+
+    async function renderSealed(recipient: Recipient) {
+      const { masterKey, ownerKeyWrap, contentDocEnc } = await buildRealCiphertext({
+        doc: { type: 'doc', content: [] },
+        writtenAt: null,
+      });
+      mockMasterKey = masterKey;
+      get.mockResolvedValue({ capsule: capsuleFixture({ state: 'sealed', contentDocEnc, ownerKeyWrap }) });
+      recipients.mockResolvedValue({ data: [recipient] });
+      const instance = renderScreen();
+      await flush();
+      await flush();
+      return texts(instance).join('');
+    }
+
+    beforeEach(() => secureStore.clear());
+
+    it('offers a held link again for a sealed capsule the recipient has not opened', async () => {
+      secureStore.set(KEY, 'held-token');
+      const said = await renderSealed(recipientFixture({ status: 'added', firstOpenedAt: null }));
+      expect(said).toContain('Links saved on this phone');
+      expect(said).toContain('/c/held-token#k=');
+    });
+
+    it('shows nothing once the recipient has opened it', async () => {
+      secureStore.set(KEY, 'held-token');
+      const said = await renderSealed(recipientFixture());
+      expect(said).not.toContain('held-token');
+    });
+  });
 });
+

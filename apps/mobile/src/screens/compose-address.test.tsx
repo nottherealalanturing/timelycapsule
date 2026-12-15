@@ -46,6 +46,13 @@ vi.mock('react-native-safe-area-context', () => ({
   useSafeAreaInsets: () => ({ top: 40, bottom: 0, left: 0, right: 0 }),
 }));
 
+const secureStore = new Map<string, string>();
+vi.mock('expo-secure-store', () => ({
+  getItemAsync: async (key: string) => secureStore.get(key) ?? null,
+  setItemAsync: async (key: string, value: string) => void secureStore.set(key, value),
+  deleteItemAsync: async (key: string) => void secureStore.delete(key),
+}));
+
 let mockUser: User | null = null;
 vi.mock('../lib/auth-context', () => ({
   useAuth: () => ({ user: mockUser }),

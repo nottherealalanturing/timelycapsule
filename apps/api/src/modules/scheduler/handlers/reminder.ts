@@ -1,6 +1,7 @@
 import { eq } from 'drizzle-orm';
 import { capsuleRecipients, capsules, users } from '../../../db/schema/index.js';
 import { sendPreUnlockReminder } from '../../email/index.js';
+import { getNotifiableOwner } from '../../notifications/index.js';
 import type { ActionHandler } from './dispatch.js';
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
@@ -42,7 +43,7 @@ export const reminderHandler: ActionHandler = async ({ db, clock, subjectId }) =
   const [capsule] = await db.select().from(capsules).where(eq(capsules.id, subjectId)).limit(1);
   if (!capsule?.unlockAt || !capsule.ownerId) return; // capsule was withdrawn/deleted, is an unclaimed guest capsule, or neither a live recipient nor capsule — nothing to remind.
 
-  const [owner] = await db.select({ email: users.email }).from(users).where(eq(users.id, capsule.ownerId)).limit(1);
+  const owner = await getNotifiableOwner(db, capsule.ownerId);
   if (!owner) return;
 
   await sendPreUnlockReminder(db, owner.email, {

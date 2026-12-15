@@ -119,6 +119,12 @@ export const capsules = pgTable(
     // owner logs back in first; a 'withdraw' decision is applied
     // immediately though, same as any other withdraw (irreversible).
     deletionDecision: deletionDecisionEnum('deletion_decision'),
+    /**
+     * Set when the owner's account was permanently deleted and this capsule was kept for its recipients. Such a
+     * capsule has no owner; the timestamp (not just a null owner, which an unclaimed guest capsule also has) is what
+     * closes it to new replies.
+     */
+    ownerDeletedAt: timestamp('owner_deleted_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
@@ -199,7 +205,7 @@ export const mediaItems = pgTable(
     // null for guest-enclosed media even after the capsule is later claimed;
     // nothing reads this column to decide ownership (that's `capsuleId`'s
     // job via the capsule row), so there's nothing to backfill.
-    uploaderId: uuid('uploader_id').references(() => users.id),
+    uploaderId: uuid('uploader_id').references(() => users.id, { onDelete: 'set null' }),
     kind: mediaKindEnum('kind').notNull(),
     storageKey: text('storage_key'),
     originalName: text('original_name'),

@@ -45,6 +45,7 @@ const ACCOUNT_WRITES: Rule[] = [
   ['POST', /^\/auth\/password\/change$/],
   ['PATCH', /^\/me$/],
   ['DELETE', /^\/me$/],
+  ['POST', /^\/me\/deletion-nonce$/],
   ['POST', /^\/me\/export$/],
   ['POST', /^\/notifications\/read$/],
   ['PUT', /^\/me\/notification-prefs$/],

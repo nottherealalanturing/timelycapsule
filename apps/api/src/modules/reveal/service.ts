@@ -20,7 +20,7 @@ import {
 } from '../../db/schema/index.js';
 import { hashAccessToken } from '../recipients/index.js';
 import { sendOpenedNotice, sendVerifyEmailCode } from '../email/index.js';
-import { writeNotification } from '../notifications/index.js';
+import { getNotifiableOwner, writeNotification } from '../notifications/index.js';
 import { getStorageAdapter } from '../media/index.js';
 import { scheduleCapsuleExpiry } from '../capsules/index.js';
 import { issueGateToken, verifyGateToken, type GateSealType } from './gate-token.js';
@@ -208,7 +208,7 @@ export async function getReveal(db: Database, rawToken: string, gates: GateToken
         data: { capsuleId: capsule.id, recipientId: recipient.id },
       });
       if (owner) {
-        const [ownerUser] = await db.select({ email: users.email }).from(users).where(eq(users.id, capsule.ownerId)).limit(1);
+        const ownerUser = await getNotifiableOwner(db, capsule.ownerId);
         if (ownerUser) {
           await sendOpenedNotice(db, ownerUser.email, {
             recipientName: recipient.displayName ?? recipient.email ?? 'Someone',
@@ -234,6 +234,7 @@ export async function getReveal(db: Database, rawToken: string, gates: GateToken
     media,
     location: capsule.location as { lat: number; lng: number; name: string } | null,
     replyPrompt: capsule.replyPrompt,
+    repliesClosed: capsule.ownerDeletedAt ? true : undefined,
     passphraseSeal: (() => {
       const seal = sealStatuses.find((s): s is Extract<typeof s, { type: 'passphrase' }> => s.type === 'passphrase');
       return seal ? { hint: seal.hint, wrappedKeyB64: seal.wrappedKeyB64 } : null;

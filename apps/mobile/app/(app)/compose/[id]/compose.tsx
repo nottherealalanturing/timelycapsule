@@ -7,7 +7,8 @@ import { ErrorState } from '../../../../src/components/error-state';
 import { LoadingState } from '../../../../src/components/loading-state';
 import { MediaSourceSheet } from '../../../../src/components/media-source-sheet';
 import { VoiceRecorder } from '../../../../src/components/voice-recorder';
-import { envelopeToText } from '../../../../src/lib/capsule-crypto';
+import { envelopeToText } from '../../../../src/lib/letter-envelope';
+import { withFileInfo } from '../../../../src/lib/v2/letter';
 import { formatMediaSize, pickForSource, type MediaSourceKind, type PickedMedia } from '../../../../src/lib/media-source';
 import { colors, fontSize, fontWeight, radius, space } from '../../../../src/lib/tokens';
 import { useCapsuleCompose, type AutosaveStatus } from '../../../../src/lib/use-capsule-compose';
@@ -66,7 +67,7 @@ export default function ComposeScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const { state, retry, autosaveStatus, saveMessage, setText, flush, encryptForCapsule } = useCapsuleCompose(id);
+  const { state, retry, acceptServerVersion, autosaveStatus, saveMessage, setText, setFile, flush, encryptForCapsule } = useCapsuleCompose(id);
 
   const [sheetVisible, setSheetVisible] = useState(false);
   const [voiceRecorderOpen, setVoiceRecorderOpen] = useState(false);
@@ -78,7 +79,7 @@ export default function ComposeScreen() {
     retry: retryPending,
     removePending,
     removeItem,
-  } = useMediaEnclosures(id, state.status === 'ready' ? encryptForCapsule : null);
+  } = useMediaEnclosures(id, state.status === 'ready' ? { encrypt: encryptForCapsule, describe: setFile } : null);
 
   const handleSelectSource = useCallback(
     async (source: MediaSourceKind) => {
@@ -186,6 +187,20 @@ export default function ComposeScreen() {
 
       {state.status === 'loading' && <LoadingState message="Loading…" />}
       {state.status === 'error' && <ErrorState message="We couldn't load this capsule." onRetry={retry} />}
+      {state.status === 'read-only' && (
+        <ErrorState message="This account uses older encryption. What it holds can be read, but not changed." />
+      )}
+      {state.status === 'stale' && (
+        <View style={styles.content}>
+          <Text style={styles.editor}>
+            This is not the latest version of your letter: the server is offering an older one than this phone has
+            seen. Nothing will be saved until you decide.
+          </Text>
+          <Pressable onPress={acceptServerVersion} accessibilityRole="button" accessibilityLabel="Use the server’s copy" style={styles.advanceButton}>
+            <Text style={styles.advanceButtonLabel}>Use the server’s copy</Text>
+          </Pressable>
+        </View>
+      )}
 
       {state.status === 'ready' ? (
         <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
@@ -205,7 +220,7 @@ export default function ComposeScreen() {
             />
 
             <PendingMediaSection
-              items={attachedMedia}
+              items={attachedMedia.map((item) => withFileInfo(item, state.files))}
               pending={pendingMedia}
               message={mediaMessage}
               onEnclose={() => setSheetVisible(true)}

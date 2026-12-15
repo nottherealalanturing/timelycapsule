@@ -3,9 +3,16 @@ import { useCallback, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { capsulesApi } from '../../../../src/lib/api-client';
+import type { Capsule } from '@tc/contracts';
 import { ErrorState } from '../../../../src/components/error-state';
 import { LoadingState } from '../../../../src/components/loading-state';
-import { envelopeToText } from '../../../../src/lib/capsule-crypto';
+import { RecipientLinks } from '../../../../src/components/recipient-links';
+import { useAuth } from '../../../../src/lib/auth-context';
+import { useKeys } from '../../../../src/lib/keys-context';
+import { useCreationBlocker } from '../../../../src/lib/v2/protocol';
+import { withFileInfo } from '../../../../src/lib/v2/letter';
+import { recipientLabel } from '../../../../src/lib/recipient-links';
+import { envelopeToText } from '../../../../src/lib/letter-envelope';
 import { randomIdempotencyKey } from '../../../../src/lib/media-upload';
 import { describeScheduleProblem } from '../../../../src/lib/schedule-validity';
 import { describeSealFailure, type SealProblem } from '../../../../src/lib/seal-errors';
@@ -88,8 +95,15 @@ export default function ReviewScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const { state, retry } = useCapsuleCompose(id);
+  const { state, retry, seal } = useCapsuleCompose(id);
+  const { blocker: creationBlocked } = useCreationBlocker();
   const { items, pending } = useMediaEnclosures(id, null);
+  const { user } = useAuth();
+  const { keys } = useKeys();
+  const [sealed, setSealed] = useState<Capsule | null>(null);
+  const [announceChoice, setAnnounceChoice] = useState<boolean | null>(null);
+  const [savingChoice, setSavingChoice] = useState(false);
+  const [choiceError, setChoiceError] = useState<string | null>(null);
 
   const [now] = useState(() => Date.now());
   const [sealing, setSealing] = useState(false);
@@ -125,18 +139,61 @@ export default function ReviewScreen() {
     setSealing(true);
     setSealProblem(null);
     try {
-      await capsulesApi.seal(id, sealIdempotencyKey);
+      const result = await seal(sealIdempotencyKey);
       // No SealCeremony on mobile yet (the held-beat animation is untouched,
       // out-of-scope visual polish, disclosed above) — a sealed capsule is
       // immutable, so `replace` rather than `push` deliberately leaves
       // Compose/Review off the back stack: there is nothing left to edit.
-      router.replace('/(app)/(tabs)/home');
+      // With recipients, stay here until their links are delivered.
+      if (recipients.length > 0) setSealed(result);
+      else router.replace('/(app)/(tabs)/home');
     } catch (error) {
       setSealProblem(describeSealFailure(error));
     } finally {
       setSealing(false);
     }
-  }, [id, router, sealIdempotencyKey]);
+  }, [seal, router, sealIdempotencyKey, recipients.length]);
+
+  // Emailing sends the link, key included, through the API, so it stays off unless the owner turns it on.
+  const announce = announceChoice ?? capsule?.announceOnSeal ?? false;
+  const canEmail = recipients.some((r) => r.email);
+  const emailWho = recipients.length === 1 && recipients[0] ? recipientLabel(recipients[0]) : 'them';
+  const emailLabel = `Email ${emailWho} now that something is waiting`;
+  const files = state.status === 'ready' ? state.files : {};
+
+  const toggleAnnounce = useCallback(async () => {
+    setSavingChoice(true);
+    setChoiceError(null);
+    try {
+      await capsulesApi.patch(id, { announceOnSeal: !announce });
+      setAnnounceChoice(!announce);
+    } catch {
+      setChoiceError('That choice could not be saved. Try again.');
+    } finally {
+      setSavingChoice(false);
+    }
+  }, [id, announce]);
+
+  const sealBlocked =
+    sealing || savingChoice || enclosuresInFlight > 0 || scheduleProblem !== null || creationBlocked !== null || sealProblem?.retryable === false;
+
+  if (sealed && keys && user) {
+    return (
+      <View style={styles.container}>
+        <ScrollView contentContainerStyle={[styles.content, { paddingTop: insets.top + space[6] }]}>
+          <RecipientLinks
+            accountId={user.id}
+            capsule={sealed}
+            recipients={recipients}
+            keys={keys}
+            announce={sealed.announceOnSeal}
+            senderName={user.displayName}
+            onDone={() => router.replace('/(app)/(tabs)/home')}
+          />
+        </ScrollView>
+      </View>
+    );
+  }
 
   return (
     <View style={styles.container}>
@@ -151,6 +208,8 @@ export default function ReviewScreen() {
 
       {state.status === 'loading' && <LoadingState message="Loading…" />}
       {state.status === 'error' && <ErrorState message="We couldn't load this capsule." onRetry={retry} />}
+      {state.status === 'stale' && <ErrorState message="This is not the latest version of your letter. Open it in Compose." />}
+      {state.status === 'read-only' && <ErrorState message="This account uses older encryption, so nothing can be sealed with it." />}
 
       {state.status === 'ready' ? (
         <ScrollView contentContainerStyle={styles.content}>
@@ -188,7 +247,7 @@ export default function ReviewScreen() {
                 <View style={styles.recordRule} />
                 <View style={styles.enclosedList}>
                   <Text style={styles.enclosedHeading}>Enclosed</Text>
-                  {items.map((item) => (
+                  {items.map((raw) => withFileInfo(raw, files)).map((item) => (
                     <Text
                       key={item.id}
                       style={styles.enclosedItem}
@@ -208,6 +267,34 @@ export default function ReviewScreen() {
             <Text style={styles.statusText} accessibilityRole="text" accessibilityLiveRegion="polite">
               {enclosuresInFlight === 1 ? 'One enclosure is' : `${enclosuresInFlight} enclosures are`} still arriving. Sealing waits for
               them.
+            </Text>
+          ) : null}
+
+          {canEmail ? (
+            <Pressable
+              onPress={() => void toggleAnnounce()}
+              disabled={savingChoice || sealing}
+              accessibilityRole="checkbox"
+              accessibilityLabel={emailLabel}
+              accessibilityState={{ checked: announce, busy: savingChoice }}
+              style={styles.choiceRow}
+            >
+              <Text style={styles.choiceTitle}>{`${announce ? '☑' : '☐'}  ${emailLabel}`}</Text>
+              <Text style={styles.statusText}>
+                Off by default. The email says only that something is waiting. It never carries the link: you send that
+                yourself.
+              </Text>
+              {choiceError ? (
+                <Text style={styles.alertText} accessibilityRole="alert">
+                  {choiceError}
+                </Text>
+              ) : null}
+            </Pressable>
+          ) : null}
+
+          {creationBlocked ? (
+            <Text style={styles.alertText} accessibilityRole="alert">
+              {creationBlocked}
             </Text>
           ) : null}
 
@@ -239,18 +326,17 @@ export default function ReviewScreen() {
 
           <Pressable
             onPress={() => void handleSeal()}
-            disabled={sealing || enclosuresInFlight > 0 || scheduleProblem !== null || sealProblem?.retryable === false}
+            disabled={sealBlocked}
             accessibilityRole="button"
             accessibilityLabel={sealing ? 'Sealing…' : 'Seal capsule'}
             accessibilityHint="Once sealed, what is inside cannot be changed. You can withdraw it at any time before it opens."
             accessibilityState={{
-              disabled: sealing || enclosuresInFlight > 0 || scheduleProblem !== null || sealProblem?.retryable === false,
+              disabled: sealBlocked,
               busy: sealing,
             }}
             style={[
               styles.sealButton,
-              (sealing || enclosuresInFlight > 0 || scheduleProblem !== null || sealProblem?.retryable === false) &&
-                styles.sealButtonDisabled,
+              sealBlocked && styles.sealButtonDisabled,
             ]}
           >
             {sealing ? <ActivityIndicator color={colors.onAccent} /> : <Text style={styles.sealButtonLabel}>Seal capsule</Text>}
@@ -287,6 +373,8 @@ function enclosureKindWord(kind: string): string {
 }
 
 const styles = StyleSheet.create({
+  choiceRow: { gap: space[2] },
+  choiceTitle: { fontSize: fontSize.body, color: colors.ink },
   container: { flex: 1, backgroundColor: colors.ground },
   back: { padding: space[4], alignSelf: 'flex-start' },
   backLabel: { fontSize: fontSize.body, color: colors.muted },

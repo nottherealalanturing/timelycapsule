@@ -1,4 +1,3 @@
-import { unwrapCapsuleKeyWithPassphrase } from '@tc/crypto';
 import { useState } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { colors, fontSize, fontWeight, space } from '../lib/tokens';
@@ -20,11 +19,12 @@ const THROTTLE_STEPS_MS = [0, 1000, 2000, 4000, 8000];
  */
 export function PassphraseGate({
   hint,
-  wrappedKeyB64,
+  open,
   onUnwrapped,
 }: {
   hint: string;
-  wrappedKeyB64: string;
+  /** Resolves to the capsule key, or rejects for a wrong passphrase. Nothing is sent anywhere. */
+  open: (passphrase: string) => Promise<Uint8Array>;
   onUnwrapped: (capsuleKey: Uint8Array) => void;
 }) {
   const [passphrase, setPassphrase] = useState('');
@@ -39,7 +39,7 @@ export function PassphraseGate({
     if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
 
     try {
-      const key = await unwrapCapsuleKeyWithPassphrase(wrappedKeyB64, passphrase);
+      const key = await open(passphrase);
       onUnwrapped(key);
     } catch {
       setAttempts((n) => n + 1);

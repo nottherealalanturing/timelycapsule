@@ -2,6 +2,7 @@ import type { Capsule, CreateRecipientRequest, PatchCapsuleRequest, Recipient } 
 import { useCallback, useEffect, useState } from 'react';
 import { capsulesApi, recipientsApi } from './api-client';
 import { describeCapsulePatchFailure, describeRecipientFailure } from './api-error-copy';
+import { forgetRecipientToken, saveRecipientToken } from './recipient-token-store';
 
 export type CapsuleDraftState =
   | { status: 'loading' }
@@ -26,7 +27,10 @@ export type CapsuleDraftState =
  * `id` simply reloads the already-current server state, the same way
  * `use-capsule-detail.ts` does for the read-only detail screen.
  */
-export function useCapsuleDraft(id: string): {
+export function useCapsuleDraft(
+  id: string,
+  accountId: string | undefined,
+): {
   state: CapsuleDraftState;
   retry: () => void;
   patch: (fields: Partial<PatchCapsuleRequest>) => Promise<boolean>;
@@ -80,13 +84,20 @@ export function useCapsuleDraft(id: string): {
       try {
         const res = await recipientsApi.create(id, input);
         setState((prev) => (prev.status === 'ready' ? { ...prev, recipients: [...prev.recipients, res.recipient] } : prev));
+        // The only time the token is ever returned: keep it for delivery after sealing.
+        try {
+          if (!accountId) throw new Error('no account');
+          await saveRecipientToken(accountId, res.recipient.id, res.accessToken);
+        } catch {
+          setRecipientError('Added, but this phone could not keep their link. Remove them and add them again.');
+        }
         return true;
       } catch (err) {
         setRecipientError(describeRecipientFailure(err, 'add'));
         return false;
       }
     },
-    [id],
+    [id, accountId],
   );
 
   const removeRecipient = useCallback(
@@ -94,6 +105,7 @@ export function useCapsuleDraft(id: string): {
       setRecipientError(null);
       try {
         await recipientsApi.delete(id, recipientId);
+        if (accountId) void forgetRecipientToken(accountId, recipientId);
         setState((prev) =>
           prev.status === 'ready' ? { ...prev, recipients: prev.recipients.filter((r) => r.id !== recipientId) } : prev,
         );
@@ -103,7 +115,7 @@ export function useCapsuleDraft(id: string): {
         return false;
       }
     },
-    [id],
+    [id, accountId],
   );
 
   return { state, retry, patch, patchError, addRecipient, removeRecipient, recipientError };
