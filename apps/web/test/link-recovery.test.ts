@@ -44,7 +44,8 @@ const input = (f: Awaited<ReturnType<typeof fixture>>, over: Partial<Parameters<
   ...over,
 });
 
-describe('recoverRecipientLink', () => {
+// Each case derives keys with Argon2id, which takes seconds on a shared CI runner; the 5 s default is too tight.
+describe('recoverRecipientLink', { timeout: 60_000 }, () => {
   it('builds a new-format link that opens the capsule, from the new token only', async () => {
     const f = await fixture();
     const requestNewToken = vi.fn(async () => TOKEN);
