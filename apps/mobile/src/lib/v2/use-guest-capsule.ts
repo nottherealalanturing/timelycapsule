@@ -18,6 +18,7 @@ import { downloadBytes } from '../binary-transfer';
 import { textToEnvelope } from '../letter-envelope';
 import { encloseMedia, randomIdempotencyKey } from '../media-upload';
 import type { PickedMedia } from '../media-source';
+import { releaseRecording } from '../recording-file';
 import { webOrigin } from '../recipient-links';
 import { clearGuestDraft, loadGuestDraft, saveGuestDraft, type GuestDraft } from './guest-draft-store';
 import { loadGuest, saveGuest, type GuestCapsule, type GuestSession } from './guest-store';
@@ -169,6 +170,8 @@ export function useGuestCapsule(): GuestController {
           },
           () => {},
         );
+        // Only a finished upload releases the take. After a failure it stays on the phone.
+        releaseRecording(media);
         show(draftRef.current, await listMedia(session, capsule));
       } catch (err) {
         setProblem(describe(err, 'That file could not be added. Try again.'));

@@ -49,6 +49,8 @@ export interface PickedMedia {
   width?: number;
   height?: number;
   durationMs?: number;
+  /** A take this app recorded itself, so the app may delete the file once it is finished with. */
+  isRecording?: boolean;
 }
 
 export type PickResult =
@@ -189,6 +191,7 @@ export function formatMediaSize(n: number | null): string {
 export function normalizeVoiceRecording(uri: string, durationMs: number): PickedMedia {
   return {
     uri,
+    isRecording: true,
     name: `Voice recording ${new Date().toISOString()}.m4a`,
     mimeType: 'audio/mp4',
     sizeBytes: null,

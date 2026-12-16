@@ -3,6 +3,19 @@ import { act } from 'react';
 import TestRenderer from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+const deletedFiles = vi.hoisted(() => [] as string[]);
+vi.mock('expo-file-system', () => ({
+  File: class {
+    constructor(public readonly uri: string) {}
+    get exists() {
+      return !deletedFiles.includes(this.uri);
+    }
+    delete() {
+      deletedFiles.push(this.uri);
+    }
+  },
+}));
+
 const mediaListFn = vi.fn();
 const deleteMediaFn = vi.fn();
 vi.mock('./api-client', () => ({
@@ -395,5 +408,110 @@ describe('useMediaEnclosures', () => {
         errorSpy.mockRestore();
       }
     });
+  });
+});
+
+describe('recording file cleanup around upload', () => {
+  const URI = 'file:///cache/ExpoAudio/take.m4a';
+  const take = () => pickedMediaFixture({ uri: URI, mimeType: 'audio/mp4', isRecording: true });
+
+  beforeEach(() => {
+    deletedFiles.length = 0;
+    mediaListFn.mockReset().mockResolvedValue({ data: [] });
+    deleteMediaFn.mockReset().mockResolvedValue(undefined);
+    encloseMediaFn.mockReset().mockResolvedValue(mediaItemFixture());
+  });
+
+  async function mount() {
+    let latest!: ReturnType<typeof useMediaEnclosures>;
+    let instance!: TestRenderer.ReactTestRenderer;
+    await act(async () => {
+      instance = TestRenderer.create(<Harness capsuleId="capsule-1" encryptForCapsule={encryptForCapsule} onReady={(v) => (latest = v)} />);
+    });
+    return { get: () => latest, leave: () => act(async () => instance.unmount()) };
+  }
+
+  it('keeps the file during the upload and deletes it after success', async () => {
+    let finish!: (item: MediaItem) => void;
+    encloseMediaFn.mockReturnValue(new Promise((resolve) => (finish = resolve)));
+    const hook = await mount();
+    await act(async () => hook.get().enclose(take()));
+    expect(deletedFiles).toEqual([]);
+    await act(async () => finish(mediaItemFixture()));
+    expect(deletedFiles).toEqual([URI]);
+  });
+
+  it('keeps the file after a retryable failure, and deletes it after the retry succeeds', async () => {
+    encloseMediaFn.mockRejectedValueOnce(new Error('network'));
+    const hook = await mount();
+    await act(async () => hook.get().enclose(take()));
+    expect(hook.get().pending[0]!.stage).toBe('failed');
+    expect(deletedFiles).toEqual([]);
+    await act(async () => hook.get().retry(hook.get().pending[0]!.id));
+    expect(deletedFiles).toEqual([URI]);
+  });
+
+  it('deletes the file when a failed upload is removed', async () => {
+    encloseMediaFn.mockRejectedValue(new Error('network'));
+    const hook = await mount();
+    await act(async () => hook.get().enclose(take()));
+    await act(async () => hook.get().removePending(hook.get().pending[0]!.id));
+    expect(deletedFiles).toEqual([URI]);
+  });
+
+  it('keeps the file when the screen is left with a failed upload', async () => {
+    encloseMediaFn.mockRejectedValue(new Error('network'));
+    const hook = await mount();
+    await act(async () => hook.get().enclose(take()));
+    await hook.leave();
+    expect(deletedFiles).toEqual([]);
+  });
+
+  it('does not delete under an upload still running when the screen is left', async () => {
+    let fail!: (err: Error) => void;
+    encloseMediaFn.mockReturnValue(new Promise((_resolve, reject) => (fail = reject)));
+    const hook = await mount();
+    await act(async () => hook.get().enclose(take()));
+    await hook.leave();
+    await act(async () => fail(new Error('network')));
+    expect(deletedFiles).toEqual([]);
+  });
+
+  it('deletes the file when an upload that finishes after leaving succeeds', async () => {
+    let finish!: (item: MediaItem) => void;
+    encloseMediaFn.mockReturnValue(new Promise((resolve) => (finish = resolve)));
+    const hook = await mount();
+    await act(async () => hook.get().enclose(take()));
+    await hook.leave();
+    await act(async () => finish(mediaItemFixture()));
+    expect(deletedFiles).toEqual([URI]);
+  });
+
+  it('deletes the file when an upload removed while running then fails', async () => {
+    let fail!: (err: Error) => void;
+    encloseMediaFn.mockReturnValue(new Promise((_resolve, reject) => (fail = reject)));
+    const hook = await mount();
+    await act(async () => hook.get().enclose(take()));
+    await act(async () => hook.get().removePending(hook.get().pending[0]!.id));
+    expect(deletedFiles).toEqual([]);
+    await act(async () => fail(new Error('network')));
+    expect(deletedFiles).toEqual([URI]);
+  });
+
+  it('keeps a file the server refuses for good until it is removed', async () => {
+    const { ApiClientError } = await import('./api-client');
+    encloseMediaFn.mockRejectedValue(new ApiClientError('file_too_large', 'too large', 413));
+    const hook = await mount();
+    await act(async () => hook.get().enclose(take()));
+    expect(hook.get().pending[0]!.retryable).toBe(false);
+    expect(deletedFiles).toEqual([]);
+    await act(async () => hook.get().removePending(hook.get().pending[0]!.id));
+    expect(deletedFiles).toEqual([URI]);
+  });
+
+  it('never deletes a picked file', async () => {
+    const hook = await mount();
+    await act(async () => hook.get().enclose(pickedMediaFixture()));
+    expect(deletedFiles).toEqual([]);
   });
 });

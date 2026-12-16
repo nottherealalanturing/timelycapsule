@@ -5,6 +5,7 @@ import { describeEncloseFailure } from './api-error-copy';
 import { encloseMedia, randomIdempotencyKey, type EncloseStage, type EncloseTarget } from './media-upload';
 import type { FileInfo } from './v2/letter';
 import type { PickedMedia } from './media-source';
+import { releaseRecording } from './recording-file';
 
 /**
  * A file this screen is (or was) working on, distinct from `MediaItem`
@@ -80,6 +81,9 @@ export function useMediaEnclosures(
   const [pending, setPending] = useState<PendingEnclosure[]>([]);
   const nextId = useRef(0);
   const mountedRef = useRef(true);
+  // An accepted recording is deleted only after it uploads or the person removes it.
+  const inFlightRef = useRef(new Set<number>());
+  const removedRef = useRef(new Set<number>());
   useEffect(
     () => () => {
       mountedRef.current = false;
@@ -124,6 +128,7 @@ export function useMediaEnclosures(
     async (id: number, media: PickedMedia, ticketIdempotencyKey: string) => {
       const writer = letterRef.current;
       if (!writer) return;
+      inFlightRef.current.add(id);
       try {
         const target: EncloseTarget = {
           createTicket: mediaApi.createTicket,
@@ -134,9 +139,13 @@ export function useMediaEnclosures(
         await encloseMedia(capsuleId, media, ticketIdempotencyKey, target, (progress) => {
           update(id, { stage: progress.stage, partsDone: progress.partsDone, partsTotal: progress.partsTotal, mediaId: progress.mediaId });
         });
-        if (!mountedRef.current) return;
+        if (!mountedRef.current) {
+          releaseRecording(media);
+          return;
+        }
         await refresh();
         setPending((prev) => prev.filter((p) => p.id !== id));
+        releaseRecording(media);
       } catch (err) {
         // The thrown error is always a plain status/shape message (see
         // media-upload.ts's own throw sites) — never plaintext, ciphertext,
@@ -150,6 +159,9 @@ export function useMediaEnclosures(
         // original generic-but-retryable message.
         const problem = describeEncloseFailure(err);
         update(id, { stage: 'failed', error: problem.message, retryable: problem.retryable });
+        if (removedRef.current.has(id)) releaseRecording(media); // removed while it was still uploading
+      } finally {
+        inFlightRef.current.delete(id);
       }
     },
     [capsuleId, refresh, update],
@@ -181,8 +193,10 @@ export function useMediaEnclosures(
   );
 
   const removePending = useCallback((id: number) => {
+    removedRef.current.add(id);
     setPending((prev) => {
       const item = prev.find((p) => p.id === id);
+      if (item?.media && !inFlightRef.current.has(id)) releaseRecording(item.media);
       if (item?.mediaId) {
         void mediaApi.delete(item.mediaId).catch(() => {
           // Best-effort cleanup, matching web's own `onRemovePending` — the
