@@ -2,6 +2,7 @@
 
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
+import { sanitizeMedia } from '@tc/media-sanitize';
 import { ApiClientError, guestApi } from '../../../lib/api-client';
 import type { GuestDraft } from '../../../lib/use-guest-draft';
 import { neutralMime, NEUTRAL_NAME, withFileInfo } from '../../../lib/v2/letter';
@@ -71,7 +72,7 @@ export function useGuestEnclosures(draft: GuestDraft, guestToken: string | null)
     setPending((prev) => prev.map((p) => (p.id === id ? { ...p, ...patch } : p)));
   }
 
-  async function enclose(file: File, existingId?: string) {
+  async function enclose(file: File, existingId?: string, unchanged = false) {
     const id = existingId ?? `${file.name}-${crypto.randomUUID()}`;
     if (existingId) {
       update(id, { stage: 'encrypting', partsDone: 0, partsTotal: 1, error: undefined });
@@ -88,6 +89,11 @@ export function useGuestEnclosures(draft: GuestDraft, guestToken: string | null)
       if (!token) throw new Error('Guest session is not ready yet');
 
       const bytes = new Uint8Array(await file.arrayBuffer());
+      // Location and device details come out of photos and videos before a ticket exists or anything is sent.
+      if (sanitizeMedia(bytes, file.type).status === 'unsupported' && !unchanged) {
+        update(id, { stage: 'held' });
+        return;
+      }
       // The ticket comes first: the server's id for the file is bound into its encryption. It is told only the
       // broad kind of file; the real name and type go inside the letter.
       const ticket = await guestApi.media.createTicket(token, realCapsuleId, {
@@ -160,13 +166,19 @@ export function useGuestEnclosures(draft: GuestDraft, guestToken: string | null)
           });
       }
     },
+    onAttachUnchanged: (id) => {
+      const item = pending.find((p) => p.id === id);
+      if (!item?.file) return;
+      update(id, { unchanged: true });
+      void enclose(item.file, id, true);
+    },
     onRetryPending: (id) => {
       const item = pending.find((p) => p.id === id);
       if (!item?.file) return;
       if (item.mediaId && guestToken) {
         void guestApi.media.delete(guestToken, item.mediaId).then(() => refresh()).catch(() => {});
       }
-      void enclose(item.file, id);
+      void enclose(item.file, id, item.unchanged);
     },
     // A note is content, so it is kept inside the letter rather than on the server.
     onCaption: (item, caption) => {

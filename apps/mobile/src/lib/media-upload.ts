@@ -1,5 +1,6 @@
 import type { CompletedMediaPart, MediaItem } from '@tc/contracts';
 import { generateSalt, toBase64Url } from '@tc/crypto';
+import { sanitizeMedia } from '@tc/media-sanitize';
 import { RAW_KEY_OVERHEAD } from '@tc/crypto/v2';
 import { File } from 'expo-file-system';
 import { mediaApi } from './api-client';
@@ -74,6 +75,8 @@ export interface EncloseTarget {
   encrypt: (mediaId: string, bytes: Uint8Array) => Promise<Uint8Array>;
   /** The real name and type are content: they go inside the encrypted letter. */
   describe: (mediaId: string, info: FileInfo) => void;
+  /** Asked when a photo or video cannot have its location details removed. False cancels the attachment. */
+  confirmUnchanged: (name: string) => Promise<boolean>;
 }
 
 /**
@@ -93,6 +96,9 @@ export interface EncloseTarget {
  * legitimately differ between attempts (different parts may fail/succeed
  * each try), so a stable key there would risk an `idempotency_conflict`
  * against a *body* that was never wrong, only re-computed.
+ *
+ * Location and device details are removed from photos and videos before anything else happens. Returns null when
+ * the sender cancels a file that cannot be cleaned; nothing has been sent for it.
  */
 export async function encloseMedia(
   capsuleId: string,
@@ -100,11 +106,14 @@ export async function encloseMedia(
   ticketIdempotencyKey: string,
   target: EncloseTarget,
   onProgress: (progress: EncloseProgress) => void,
-): Promise<MediaItem> {
+): Promise<MediaItem | null> {
   onProgress({ stage: 'encrypting', partsDone: 0, partsTotal: 1 });
 
   // The only plaintext copy this pipeline holds: a local variable, never stored or logged.
   const plaintext = await new File(media.uri).bytes();
+  if (sanitizeMedia(plaintext, media.mimeType).status === 'unsupported' && !(await target.confirmUnchanged(media.name))) {
+    return null;
+  }
 
   // The ticket comes first: the server's id for the file is bound into its encryption.
   const ticket = await target.createTicket(

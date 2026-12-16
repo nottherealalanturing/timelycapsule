@@ -64,7 +64,10 @@ const describe = (err: unknown, fallback: string): string => {
   return err.status >= 400 && err.status < 500 ? err.message : fallback;
 };
 
-export function useGuestCapsule(): GuestController {
+export function useGuestCapsule(
+  // With no way to ask, a file that cannot be cleaned is not sent.
+  confirmUnchanged: (name: string) => Promise<boolean> = async () => false,
+): GuestController {
   const [phase, setPhase] = useState<GuestPhase>({ status: 'loading' });
   const [busy, setBusy] = useState<GuestController['busy']>(null);
   const [problem, setProblem] = useState<string | null>(null);
@@ -158,7 +161,7 @@ export function useGuestCapsule(): GuestController {
           setProblem('Without an account, files can total 5 MB. Choose something smaller.');
           return;
         }
-        await encloseMedia(
+        const enclosed = await encloseMedia(
           capsule.capsuleId,
           media,
           randomIdempotencyKey(),
@@ -167,11 +170,13 @@ export function useGuestCapsule(): GuestController {
             complete: (mediaId, input) => guestApi.media.complete(session.token, mediaId, input),
             encrypt: async (mediaId, bytes) => (await encryptAttachment(key, capsule.capsuleId, bytes, mediaId)).blob,
             describe: (mediaId, info) => change({ ...draftRef.current, files: { ...draftRef.current.files, [mediaId]: info } }),
+            confirmUnchanged,
           },
           () => {},
         );
-        // Only a finished upload releases the take. After a failure it stays on the phone.
+        // Only a finished upload, or the sender cancelling, releases the take. After a failure it stays on the phone.
         releaseRecording(media);
+        if (enclosed === null) return;
         show(draftRef.current, await listMedia(session, capsule));
       } catch (err) {
         setProblem(describe(err, 'That file could not be added. Try again.'));
@@ -179,7 +184,7 @@ export function useGuestCapsule(): GuestController {
         setBusy(null);
       }
     },
-    [change, ensureCapsule, listMedia, show],
+    [change, confirmUnchanged, ensureCapsule, listMedia, show],
   );
 
   const remove = useCallback(

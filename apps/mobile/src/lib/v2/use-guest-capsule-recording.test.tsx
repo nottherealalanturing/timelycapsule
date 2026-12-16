@@ -83,4 +83,11 @@ describe('guest upload and the recording file', () => {
     expect(encloseMedia).not.toHaveBeenCalled();
     expect(deletedFiles).toEqual([]);
   });
+
+  it('says nothing is wrong when the sender cancels a file', async () => {
+    encloseMedia.mockResolvedValue(null);
+    const guest = await attach();
+    expect(guest.problem).toBeNull();
+    expect(deletedFiles).toEqual([URI]);
+  });
 });

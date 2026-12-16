@@ -1,4 +1,17 @@
 import pino from 'pino';
+import {
+  causeChain,
+  describeError,
+  isError,
+  maskEmails,
+  maskString,
+  read,
+  redactQuery,
+  redactUrlQuery,
+  UNDESCRIBABLE,
+} from './lib/log-safety.js';
+
+export { maskEmails };
 
 // `pino-http` (app.ts) logs every request/response through this same
 // instance via `.child()` — pino's own `redact` is root-level config that
@@ -21,41 +34,50 @@ const DB_FIELDS = ['code', 'constraint', 'table', 'column', 'schema', 'severity'
 /** drizzle's DrizzleQueryError carries the SQL with `$n` placeholders in `.query`, and the values in `.params`. */
 const SQL_MAX = 400;
 
-/** Another library's error message may quote a URL, so tokens and links are cut from it too. */
-function maskErrorText<T>(serialized: T): T {
-  if (!serialized || typeof serialized !== 'object') return serialized;
-  const out = serialized as unknown as Record<string, unknown>;
-  for (const field of ['message', 'stack']) {
-    if (typeof out[field] === 'string') out[field] = maskPathToken(out[field]);
-  }
-  return serialized;
-}
-
 /**
  * Database errors must never reach the logs with their query parameters: drizzle's DrizzleQueryError
  * message is `Failed query: <sql>\nparams: <values>`, and the values can be capsule keys or links.
  * For any error that is, or wraps, a DB error, keep only type, name and Postgres' own metadata.
  */
 export function safeErrSerializer(err: unknown): unknown {
-  if (!(err instanceof Error)) return maskErrorText(pino.stdSerializers.err(err as Error));
-  const chain: Error[] = [];
-  for (let e: unknown = err; e instanceof Error && chain.length < 5; e = (e as { cause?: unknown }).cause) chain.push(e);
-  const isDb = (e: Error) => e.name === 'DrizzleQueryError' || 'params' in e || 'severity' in e || 'constraint' in e;
-  if (!chain.some(isDb)) return maskErrorText(pino.stdSerializers.err(err));
-  const out: Record<string, unknown> = { type: err.constructor?.name ?? err.name, message: 'database error (details redacted)' };
-  for (const e of chain) {
-    for (const f of DB_FIELDS) {
-      const v = (e as unknown as Record<string, unknown>)[f];
-      if (typeof v === 'string' && !(f in out)) out[f] = v;
+  try {
+    const chain = causeChain(err);
+    const isDb = (e: Error) => e.name === 'DrizzleQueryError' || 'params' in e || 'severity' in e || 'constraint' in e;
+    if (!chain.some(isDb)) return describeError(err, maskPathToken);
+    const type = read(read(err, 'constructor'), 'name') ?? read(err, 'name');
+    const out: Record<string, unknown> = { type, message: 'database error (details redacted)' };
+    for (const e of chain) {
+      for (const f of DB_FIELDS) {
+        const v = read(e, f);
+        if (typeof v === 'string' && !(f in out)) out[f] = v;
+      }
     }
+    // The statement text (placeholders only) tells you which query failed. Drop it if anything value-like
+    // slipped in, such as a key fragment from raw SQL.
+    for (const e of chain) {
+      const q = read(e, 'query');
+      if (typeof q === 'string' && !/#(?:k|k2|p2)=/.test(q)) {
+        out.query = maskString(q.slice(0, SQL_MAX), maskPathToken);
+        break;
+      }
+    }
+    return out;
+  } catch {
+    // Whatever went wrong, say that there was an error rather than risk writing what is in it.
+    return { ...UNDESCRIBABLE };
   }
-  // The statement text (placeholders only) tells you which query failed. Drop it if anything value-like
-  // slipped in, such as a key fragment from raw SQL.
-  for (const e of chain) {
-    const q = (e as { query?: unknown }).query;
-    if (typeof q === 'string' && !/#(?:k|k2|p2)=/.test(q)) { out.query = q.slice(0, SQL_MAX); break; }
+}
+
+/** The text of a failure that is safe to store: no query parameters, links or addresses. Never throws. */
+export function safeErrorText(err: unknown): string {
+  try {
+    if (!isError(err)) return maskString(String(err), maskPathToken);
+    const safe = safeErrSerializer(err) as { message?: unknown; type?: unknown };
+    if (typeof safe.message === 'string' && safe.message) return safe.message;
+    return typeof safe.type === 'string' ? safe.type : UNDESCRIBABLE.message;
+  } catch {
+    return UNDESCRIBABLE.message;
   }
-  return out;
 }
 
 /**
@@ -67,6 +89,8 @@ export function maskPathToken(value: string): string {
   return value
     .replace(/((?:#|%23)(?:k|k2|p2)(?:=|%3D))[^\s"'<>]*/gi, '$1[redacted]')
     .replace(/(\/(?:r|c|o)\/)[^/?#\s"'%]+/gi, '$1[redacted]')
+    // A blocked sender's address is the last part of its path, percent-encoded or not.
+    .replace(/(\/blocks\/)[^/?#\s"']+/gi, '$1[redacted]')
     .replace(/([?&](?:placeGate|identityGate|token|guestToken)=)[^&#\s"']+/gi, '$1[redacted]');
 }
 
@@ -77,18 +101,27 @@ interface LoggedRequest {
   headers?: Record<string, unknown>;
 }
 
-/** pino-http's request serializer, after the standard one: the token and gate passes never reach a log line. */
+const logUrl = (url: string) => maskEmails(maskPathToken(redactUrlQuery(url)));
+
+/**
+ * pino-http's request serializer, after the standard one: tokens, gate passes, search terms and addresses are taken
+ * out here, before there is a log line at all. If that fails, only the method is logged.
+ */
 export function redactRequestForLog<T extends LoggedRequest>(req: T): T {
-  const hide = (bag: Record<string, unknown> | undefined, keys: string[]) =>
-    bag && Object.fromEntries(Object.entries(bag).map(([k, v]) => [k, keys.includes(k) ? '[redacted]' : v]));
-  const referer = req.headers?.referer;
-  return {
-    ...req,
-    url: typeof req.url === 'string' ? maskPathToken(req.url) : req.url,
-    params: hide(req.params, ['token']),
-    query: hide(req.query, ['placeGate', 'identityGate', 'token', 'guestToken']),
-    headers: typeof referer === 'string' ? { ...req.headers, referer: maskPathToken(referer) } : req.headers,
-  };
+  try {
+    const hide = (bag: Record<string, unknown> | undefined, keys: string[]) =>
+      bag && Object.fromEntries(Object.entries(bag).map(([k, v]) => [k, keys.includes(k) ? '[redacted]' : v]));
+    const referer = req.headers?.referer;
+    return {
+      ...req,
+      url: typeof req.url === 'string' ? logUrl(req.url) : req.url,
+      params: hide(req.params, ['token', 'email']),
+      query: req.query && redactQuery(req.query, ['placeGate', 'identityGate', 'token', 'guestToken']),
+      headers: typeof referer === 'string' ? { ...req.headers, referer: logUrl(referer) } : req.headers,
+    };
+  } catch {
+    return { method: read(req, 'method') } as unknown as T;
+  }
 }
 
 /** What makes a log line safe, shared with the tests that read the lines back. */

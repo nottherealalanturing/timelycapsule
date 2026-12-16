@@ -8,6 +8,8 @@ import { makeOwnerKeys, wrappedKey, writtenLetter } from '../test-support/v2';
 import { MediaSourceSheet } from '../components/media-source-sheet';
 import { VoiceRecorder } from '../components/voice-recorder';
 
+// The stand-in file bytes are not a real picture, so the uploader asks; these cases say yes.
+vi.mock('../lib/confirm-unchanged', () => ({ confirmAttachUnchanged: async () => true }));
 vi.mock('react-native', () => ({
   View: 'View',
   Text: 'Text',

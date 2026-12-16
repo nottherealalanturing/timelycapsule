@@ -126,6 +126,7 @@ export function ComposeMovement({
         onRemoveMedia={enclosures.onRemoveMedia}
         onRemovePending={enclosures.onRemovePending}
         onRetryPending={enclosures.onRetryPending}
+        onAttachUnchanged={enclosures.onAttachUnchanged}
         onRemovePlace={() => writeEnvelope({ writtenAt: null })}
         onCaption={enclosures.onCaption}
         onReorder={enclosures.onReorder}

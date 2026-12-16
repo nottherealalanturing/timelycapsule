@@ -15,3 +15,4 @@ export {
   sendBounceAlert,
 } from './service.js';
 export { emailWebhookRouter } from './webhook.js';
+export { deleteExpiredOutboundMessages, deleteOutboundMessagesTo } from './ledger.js';

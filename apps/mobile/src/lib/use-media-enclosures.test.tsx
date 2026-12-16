@@ -514,4 +514,12 @@ describe('recording file cleanup around upload', () => {
     await act(async () => hook.get().enclose(pickedMediaFixture()));
     expect(deletedFiles).toEqual([]);
   });
+
+  it('drops the row, and the take, when the sender cancels', async () => {
+    encloseMediaFn.mockResolvedValue(null);
+    const hook = await mount();
+    await act(async () => hook.get().enclose(take()));
+    expect(hook.get().pending).toEqual([]);
+    expect(deletedFiles).toEqual([URI]);
+  });
 });

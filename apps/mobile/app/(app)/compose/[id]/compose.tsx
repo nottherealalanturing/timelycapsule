@@ -1,4 +1,5 @@
 import type { MediaItem } from '@tc/contracts';
+import { ATTACHMENT_METADATA_NOTICE } from '@tc/media-sanitize';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
@@ -12,6 +13,7 @@ import { withFileInfo } from '../../../../src/lib/v2/letter';
 import { formatMediaSize, pickForSource, type MediaSourceKind, type PickedMedia } from '../../../../src/lib/media-source';
 import { colors, fontSize, fontWeight, radius, space } from '../../../../src/lib/tokens';
 import { useCapsuleCompose, type AutosaveStatus } from '../../../../src/lib/use-capsule-compose';
+import { confirmAttachUnchanged } from '../../../../src/lib/confirm-unchanged';
 import { useMediaEnclosures, type PendingEnclosure } from '../../../../src/lib/use-media-enclosures';
 
 /**
@@ -79,7 +81,7 @@ export default function ComposeScreen() {
     retry: retryPending,
     removePending,
     removeItem,
-  } = useMediaEnclosures(id, state.status === 'ready' ? { encrypt: encryptForCapsule, describe: setFile } : null);
+  } = useMediaEnclosures(id, state.status === 'ready' ? { encrypt: encryptForCapsule, describe: setFile, confirmUnchanged: confirmAttachUnchanged } : null);
 
   const handleSelectSource = useCallback(
     async (source: MediaSourceKind) => {
@@ -336,6 +338,8 @@ function PendingMediaSection({
           ))}
         </View>
       ) : null}
+
+      <Text style={styles.enclosureSize}>{ATTACHMENT_METADATA_NOTICE}</Text>
 
       {message ? (
         <Text style={styles.errorText} accessibilityRole="alert">

@@ -1,4 +1,5 @@
 import DateTimePicker from '@react-native-community/datetimepicker';
+import { ATTACHMENT_METADATA_NOTICE } from '@tc/media-sanitize';
 import { useRouter } from 'expo-router';
 import { useState } from 'react';
 import { Pressable, Share, StyleSheet, Text, View } from 'react-native';
@@ -8,6 +9,7 @@ import { LoadingState } from '../src/components/loading-state';
 import { MediaSourceSheet } from '../src/components/media-source-sheet';
 import { VoiceRecorder } from '../src/components/voice-recorder';
 import { useAuth } from '../src/lib/auth-context';
+import { confirmAttachUnchanged } from '../src/lib/confirm-unchanged';
 import { formatMediaSize, pickForSource, type MediaSourceKind } from '../src/lib/media-source';
 import { describeScheduleProblem } from '../src/lib/schedule-validity';
 import { colors, fontSize, fontWeight, radius, space } from '../src/lib/tokens';
@@ -29,7 +31,7 @@ const LATEST = 365 * DAY;
 export default function WriteScreen() {
   const router = useRouter();
   const { authState } = useAuth();
-  const guest = useGuestCapsule();
+  const guest = useGuestCapsule(confirmAttachUnchanged);
   const { blocker } = useCreationBlocker();
   const now = useNow(true);
   const [picking, setPicking] = useState(false);
@@ -113,6 +115,7 @@ export default function WriteScreen() {
           </View>
         ))}
         <Button quiet label="Add a file (5 MB in all)" onPress={() => setSheet(true)} busy={guest.busy === 'attaching'} />
+        <Body>{ATTACHMENT_METADATA_NOTICE}</Body>
 
         <Text style={styles.label}>Opens</Text>
         <View style={styles.choices}>

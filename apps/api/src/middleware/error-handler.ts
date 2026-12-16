@@ -2,13 +2,22 @@ import { randomUUID } from 'node:crypto';
 import type { NextFunction, Request, Response } from 'express';
 import type { ApiErrorBody } from '@tc/contracts';
 import { ApiError } from '../lib/errors.js';
-import { logger } from '../logger.js';
+import { read } from '../lib/log-safety.js';
+import { logger, safeErrorText } from '../logger.js';
 
 /**
  * Global error-handling middleware (4-arg signature required by Express).
  * Mount last. Produces the envelope from plan/03-ARCHITECTURE.md §14:
  * `{ error: { code, message, details?, requestId } }`.
  */
+function isApiError(err: unknown): err is ApiError {
+  try {
+    return err instanceof ApiError;
+  } catch {
+    return false;
+  }
+}
+
 export function errorHandler(
   err: unknown,
   req: Request,
@@ -29,9 +38,9 @@ export function errorHandler(
   // the user as the same four words, with the actionable part thrown away.
   const requestId = req.id != null ? String(req.id) : randomUUID();
 
-  if (err instanceof ApiError) {
+  if (isApiError(err)) {
     if (err.status >= 500) {
-      logger.error({ err, requestId }, err.message);
+      logger.error({ err, requestId }, safeErrorText(err));
     }
     const body: ApiErrorBody = {
       error: { code: err.code, message: err.message, details: err.details, requestId },
@@ -43,10 +52,11 @@ export function errorHandler(
   // Errors raised by express.json()/body-parser (malformed JSON, body too
   // large, unsupported charset...) carry a string `type` and a 4xx `status`.
   // Without this they fell through to the generic 500 below.
-  const parsed = err as { type?: unknown; status?: unknown; statusCode?: unknown };
-  const clientStatus = typeof parsed.status === 'number' ? parsed.status : parsed.statusCode;
+  // Read one at a time and safely: a thrown value must not be able to stop its own response.
+  const status = read(err, 'status');
+  const clientStatus = typeof status === 'number' ? status : read(err, 'statusCode');
   if (
-    typeof parsed.type === 'string' &&
+    typeof read(err, 'type') === 'string' &&
     typeof clientStatus === 'number' &&
     clientStatus >= 400 &&
     clientStatus < 500

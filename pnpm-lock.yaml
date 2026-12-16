@@ -162,6 +162,9 @@ importers:
       '@tc/crypto':
         specifier: workspace:*
         version: link:../../packages/crypto
+      '@tc/media-sanitize':
+        specifier: workspace:*
+        version: link:../../packages/media-sanitize
       expo:
         specifier: ~57.0.7
         version: 57.0.17(@babel/core@7.29.7)(@expo/dom-webview@57.0.1)(@expo/metro-runtime@57.0.14)(expo-router@57.0.17)(react-dom@19.2.4(react@19.2.3))(react-native-worklets@0.10.4(@babel/core@7.29.7)(@react-native/metro-config@0.86.0(@babel/core@7.29.7))(react-native@0.86.0(@babel/core@7.29.7)(@react-native/metro-config@0.86.0(@babel/core@7.29.7))(@types/react@19.2.18)(react@19.2.3))(react@19.2.3))(react-native@0.86.0(@babel/core@7.29.7)(@react-native/metro-config@0.86.0(@babel/core@7.29.7))(@types/react@19.2.18)(react@19.2.3))(react@19.2.3)(typescript@6.0.3)
@@ -268,6 +271,9 @@ importers:
       '@tc/crypto':
         specifier: workspace:^
         version: link:../../packages/crypto
+      '@tc/media-sanitize':
+        specifier: workspace:*
+        version: link:../../packages/media-sanitize
       '@tc/ui-web':
         specifier: workspace:*
         version: link:../../packages/ui-web
@@ -418,6 +424,18 @@ importers:
       typescript-eslint:
         specifier: ^8.19.0
         version: 8.68.0(eslint@9.39.5(jiti@2.7.0))(typescript@6.0.3)
+
+  packages/media-sanitize:
+    devDependencies:
+      '@tc/eslint-config':
+        specifier: workspace:*
+        version: link:../eslint-config
+      typescript:
+        specifier: ^5.7.0
+        version: 5.9.3
+      vitest:
+        specifier: ^2.1.0
+        version: 2.1.9(@types/node@22.20.1)(lightningcss@1.33.0)(terser@5.51.0)
 
   packages/ui-web:
     dependencies:

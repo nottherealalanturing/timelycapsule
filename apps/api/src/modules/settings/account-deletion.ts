@@ -18,6 +18,7 @@ import {
 import { ApiError } from '../../lib/errors.js';
 import type { Clock } from '../../lib/clock.js';
 import { verifyGoogleIdToken, verifyPassword, type GoogleIdTokenPayload } from '../auth/index.js';
+import { deleteOutboundMessagesTo } from '../email/index.js';
 import { getStorageAdapter } from '../media/index.js';
 
 /** How long a deleted account waits, disabled, before it is erased. Signing in again within it cancels the deletion. */
@@ -263,6 +264,8 @@ export async function purgeAccount(db: Database, userId: string, clock: Clock): 
         ),
       );
 
+    // The record of mail sent to them holds their address and has no link to the account but that.
+    await deleteOutboundMessagesTo(scoped, locked.email);
     await scoped.delete(users).where(eq(users.id, userId));
     await audit(scoped, {
       actorType: 'system',

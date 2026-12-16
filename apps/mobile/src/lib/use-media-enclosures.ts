@@ -70,7 +70,11 @@ export interface MediaEnclosuresController {
  */
 export function useMediaEnclosures(
   capsuleId: string,
-  letter: { encrypt: EncloseTarget['encrypt']; describe: (mediaId: string, info: FileInfo | null) => void } | null,
+  letter: {
+    encrypt: EncloseTarget['encrypt'];
+    describe: (mediaId: string, info: FileInfo | null) => void;
+    confirmUnchanged?: EncloseTarget['confirmUnchanged'];
+  } | null,
 ): MediaEnclosuresController {
   // Read through a ref so a fresh object each render does not restart anything.
   const letterRef = useRef(letter);
@@ -135,10 +139,22 @@ export function useMediaEnclosures(
           complete: mediaApi.complete,
           encrypt: writer.encrypt,
           describe: writer.describe,
+          // With no way to ask, a file that cannot be cleaned is not sent.
+          confirmUnchanged: writer.confirmUnchanged ?? (async () => false),
         };
-        await encloseMedia(capsuleId, media, ticketIdempotencyKey, target, (progress) => {
+        const enclosed = await encloseMedia(capsuleId, media, ticketIdempotencyKey, target, (progress) => {
           update(id, { stage: progress.stage, partsDone: progress.partsDone, partsTotal: progress.partsTotal, mediaId: progress.mediaId });
         });
+        if (enclosed === null) {
+          // Cancelled by the sender: clear the row, and anything an earlier attempt left on the server.
+          setPending((prev) => {
+            const item = prev.find((p) => p.id === id);
+            if (item?.mediaId) void mediaApi.delete(item.mediaId).catch(() => {});
+            return prev.filter((p) => p.id !== id);
+          });
+          releaseRecording(media);
+          return;
+        }
         if (!mountedRef.current) {
           releaseRecording(media);
           return;
