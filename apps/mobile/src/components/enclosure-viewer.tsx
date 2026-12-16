@@ -1,8 +1,8 @@
 import { useAudioPlayer, useAudioPlayerStatus } from 'expo-audio';
 import { useVideoPlayer, VideoView } from 'expo-video';
 import { useEffect, useRef, useState } from 'react';
-import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
-import { enclosureNoun } from '../lib/enclosure-media';
+import { Image, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { enclosureNoun, sniffContainer, unplayableFormat } from '../lib/enclosure-media';
 import { extensionFor, writeTempMediaFile } from '../lib/media-temp-file';
 import { colors, fontSize, fontWeight, space } from '../lib/tokens';
 
@@ -16,7 +16,7 @@ export interface ViewableEnclosure {
   releasedAt: string | null;
 }
 
-type ViewerStage = 'closed' | 'opening' | 'open' | 'failed';
+type ViewerStage = 'closed' | 'opening' | 'open' | 'failed' | 'unplayable';
 
 /** `en-GB` explicitly, matching `reveal-format.ts`'s own `formatAbsoluteDate` and web's identical hardcoded locale — `07-EXPERIENCE-BIBLE.md` §VIII.4's literal-date rule reads the same regardless of the visitor's device locale. */
 function formatReleaseDate(iso: string): string {
@@ -45,7 +45,10 @@ export function EnclosureViewer({
 }) {
   const [stage, setStage] = useState<ViewerStage>('closed');
   const [fileUri, setFileUri] = useState<string | null>(null);
+  const [blockedFormat, setBlockedFormat] = useState<string | null>(null);
   const cleanupRef = useRef<(() => void) | null>(null);
+  // Only a label so far: it decides whether the bytes get inspected after decryption, nothing more.
+  const suspectFormat = unplayableFormat(enclosure.kind, enclosure.mime, enclosure.originalName, Platform.OS);
 
   useEffect(() => {
     return () => {
@@ -57,7 +60,20 @@ export function EnclosureViewer({
     setStage('opening');
     try {
       const plaintext = await load();
-      const { uri, cleanup } = writeTempMediaFile(plaintext, extensionFor(enclosure.mime, enclosure.originalName));
+      let extension = extensionFor(enclosure.mime, enclosure.originalName);
+      if (suspectFormat) {
+        // The label says a format this device cannot play, but the label is not proof (see `sniffContainer`).
+        // The bytes are already decrypted here, so look at them before deciding.
+        const container = sniffContainer(plaintext);
+        if (container === 'mp4') {
+          extension = enclosure.kind === 'video' ? '.mp4' : '.m4a';
+        } else {
+          setBlockedFormat(container === 'ogg' ? 'Ogg' : container === 'webm' ? 'WebM' : suspectFormat);
+          setStage('unplayable');
+          return;
+        }
+      }
+      const { uri, cleanup } = writeTempMediaFile(plaintext, extension);
       cleanupRef.current?.();
       cleanupRef.current = cleanup;
       setFileUri(uri);
@@ -89,8 +105,23 @@ export function EnclosureViewer({
             {enclosure.releasedAt ? `Released from storage on ${formatReleaseDate(enclosure.releasedAt)}.` : 'Released from storage.'}
           </Text>
         </View>
+      ) : stage === 'unplayable' ? (
+        <View style={styles.body}>
+          <Text style={styles.label}>{label}</Text>
+          <Text style={styles.caption}>
+            {`This ${enclosure.kind === 'video' ? 'video' : 'recording'} is in ${blockedFormat ?? suspectFormat} format, which this device can't play. It is kept exactly as it was enclosed. Try opening this capsule on another device.`}
+          </Text>
+        </View>
       ) : stage === 'open' && fileUri ? (
-        <Rendered enclosure={enclosure} uri={fileUri} label={label} />
+        <Rendered
+          enclosure={enclosure}
+          uri={fileUri}
+          label={label}
+          onAudioFailed={() => {
+            setBlockedFormat('an unsupported');
+            setStage('unplayable');
+          }}
+        />
       ) : (
         <View style={styles.body}>
           <Text style={styles.label} numberOfLines={1}>
@@ -123,7 +154,17 @@ export function EnclosureViewer({
   );
 }
 
-function Rendered({ enclosure, uri, label }: { enclosure: ViewableEnclosure; uri: string; label: string }) {
+function Rendered({
+  enclosure,
+  uri,
+  label,
+  onAudioFailed,
+}: {
+  enclosure: ViewableEnclosure;
+  uri: string;
+  label: string;
+  onAudioFailed: () => void;
+}) {
   if (enclosure.kind === 'image') {
     return <Image source={{ uri }} style={styles.image} accessibilityLabel={label} resizeMode="contain" />;
   }
@@ -131,7 +172,7 @@ function Rendered({ enclosure, uri, label }: { enclosure: ViewableEnclosure; uri
     return <VideoPlayerBlock uri={uri} label={label} />;
   }
   if (enclosure.kind === 'audio' || enclosure.kind === 'voice') {
-    return <AudioPlayerBlock uri={uri} label={label} />;
+    return <AudioPlayerBlock uri={uri} label={label} onFailed={onAudioFailed} />;
   }
   // Documents (including PDF), archives, and anything else: no native PDF
   // renderer for V1 (the readiness audit's own explicit non-goal) — the
@@ -153,9 +194,14 @@ function VideoPlayerBlock({ uri, label }: { uri: string; label: string }) {
   );
 }
 
-function AudioPlayerBlock({ uri, label }: { uri: string; label: string }) {
+function AudioPlayerBlock({ uri, label, onFailed }: { uri: string; label: string; onFailed: () => void }) {
   const player = useAudioPlayer(uri);
   const status = useAudioPlayerStatus(player);
+  // iOS: a type the label did not flag can still be one AVPlayer cannot load. Without this, Play does nothing.
+  const loadFailed = Platform.OS === 'ios' && Boolean(status.error);
+  useEffect(() => {
+    if (loadFailed) onFailed();
+  }, [loadFailed, onFailed]);
   return (
     <Pressable
       onPress={() => (status.playing ? player.pause() : player.play())}

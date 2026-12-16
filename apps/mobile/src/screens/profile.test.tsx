@@ -15,6 +15,7 @@ vi.mock('react-native', () => ({
 const device = new Map<string, string>();
 const getItem = vi.fn();
 vi.mock('expo-secure-store', () => ({
+  WHEN_UNLOCKED_THIS_DEVICE_ONLY: 6,
   getItemAsync: (key: string) => getItem(key),
   setItemAsync: async (key: string, value: string) => void device.set(key, value),
   deleteItemAsync: async (key: string) => void device.delete(key),

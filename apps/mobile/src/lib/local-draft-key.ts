@@ -1,5 +1,5 @@
 import { fromBase64Url, generateAesKey, toBase64Url } from '@tc/crypto';
-import * as SecureStore from 'expo-secure-store';
+import { getSecret, setSecret } from './secure-storage';
 
 /**
  * The device-local key that encrypts a guest's unsealed letter. An account's drafts
@@ -30,11 +30,11 @@ let cached: Uint8Array | null = null;
 let pending: Promise<Uint8Array> | null = null;
 
 async function loadOrCreate(): Promise<Uint8Array> {
-  const existing = await SecureStore.getItemAsync(STORAGE_KEY);
+  const existing = await getSecret(STORAGE_KEY);
   if (existing) return fromBase64Url(existing);
 
   const key = generateAesKey();
-  await SecureStore.setItemAsync(STORAGE_KEY, toBase64Url(key));
+  await setSecret(STORAGE_KEY, toBase64Url(key));
   return key;
 }
 

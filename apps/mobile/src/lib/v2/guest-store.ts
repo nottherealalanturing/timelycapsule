@@ -1,9 +1,15 @@
 /**
  * The one capsule made on this phone without an account. A guest has no account key, so the capsule's own key is
  * kept here (SecureStore), with the guest session and the link token.
+ *
+ * This entry is device-only on both platforms (iOS: `WHEN_UNLOCKED_THIS_DEVICE_ONLY` via `secure-storage.ts`; Android:
+ * excluded from backups). The server never holds the capsule key, so if this entry is lost (lost phone, new phone, an
+ * uninstall that clears it, or a restore that does not carry it) a guest capsule that was never shared and never claimed
+ * CANNOT be recovered on a replacement device. A link already sent to a recipient keeps working, because the key is in
+ * that link. Signing up and claiming the capsule on the same phone is what makes it recoverable.
  */
 import type { DraftPin } from '@tc/crypto/v2';
-import * as SecureStore from 'expo-secure-store';
+import { deleteSecret, getSecret, setSecret } from '../secure-storage';
 import { clearGuestDraft } from './guest-draft-store';
 
 export interface GuestCapsule {
@@ -24,16 +30,16 @@ const KEY = 'tc2_guest';
 
 export async function loadGuest(): Promise<GuestSession | null> {
   try {
-    const raw = await SecureStore.getItemAsync(KEY);
+    const raw = await getSecret(KEY);
     return raw ? (JSON.parse(raw) as GuestSession) : null;
   } catch {
     return null;
   }
 }
 
-export const saveGuest = (session: GuestSession): Promise<void> => SecureStore.setItemAsync(KEY, JSON.stringify(session));
+export const saveGuest = (session: GuestSession): Promise<void> => setSecret(KEY, JSON.stringify(session));
 
 export async function clearGuest(): Promise<void> {
-  await SecureStore.deleteItemAsync(KEY);
+  await deleteSecret(KEY);
   await clearGuestDraft().catch(() => {});
 }

@@ -4,17 +4,25 @@ import TestRenderer from 'react-test-renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { VideoView } from 'expo-video';
 
+const platformMock = vi.hoisted(() => ({ OS: 'android' as string }));
+
 vi.mock('react-native', () => ({
   View: 'View',
   Text: 'Text',
   Pressable: 'Pressable',
   Image: 'Image',
+  Platform: platformMock,
   StyleSheet: { create: (styles: unknown) => styles },
 }));
+
+const tempNames = vi.hoisted(() => [] as string[]);
 
 vi.mock('expo-file-system', () => {
   class FakeFile {
     uri = 'file:///cache/fake-temp-file';
+    constructor(_dir: unknown, name: string) {
+      tempNames.push(name);
+    }
     create() {}
     write() {}
     get exists() {
@@ -39,7 +47,7 @@ vi.mock('expo-video', () => ({
 // without a subscription mechanism looked reactive but silently never
 // triggered a re-render when `play()`/`pause()` flipped it, which this
 // test caught on its first real run.
-let mockAudioSnapshot = { playing: false };
+let mockAudioSnapshot: { playing: boolean; error?: string } = { playing: false };
 const audioListeners = new Set<() => void>();
 const audioPlay = vi.fn(() => {
   mockAudioSnapshot = { playing: true };
@@ -108,6 +116,8 @@ function renderViewer(props: Parameters<typeof EnclosureViewer>[0]): TestRendere
 }
 
 beforeEach(() => {
+  platformMock.OS = 'android';
+  tempNames.length = 0;
   mockAudioSnapshot = { playing: false };
   audioPlay.mockClear();
   audioPause.mockClear();
@@ -214,5 +224,128 @@ describe('EnclosureViewer — failure', () => {
     expect(joined).toContain('This could not be opened');
     expect(joined).not.toContain('AES-GCM');
     expect(instance.root.findByProps({ accessibilityLabel: 'Try again, Photograph, sunset.jpg' })).toBeTruthy();
+  });
+});
+
+describe('EnclosureViewer — formats this device cannot play', () => {
+  const webm = new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 0, 0, 0, 0]);
+  const ogg = new Uint8Array([0x4f, 0x67, 0x67, 0x53, 0, 0, 0, 0]);
+  const mp4 = new Uint8Array([0, 0, 0, 0x18, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d]);
+
+  async function openIt(instance: TestRenderer.ReactTestRenderer, label: string) {
+    await act(async () => {
+      instance.root.findByProps({ accessibilityLabel: label }).props.onPress();
+    });
+    await flush();
+  }
+
+  const cases = [
+    { kind: 'voice', mime: 'audio/webm', originalName: 'note.webm', bytes: webm, format: 'WebM', open: 'Open, Voice recording, note.webm' },
+    { kind: 'video', mime: 'video/webm', originalName: 'clip.webm', bytes: webm, format: 'WebM', open: 'Open, Video, clip.webm' },
+    { kind: 'audio', mime: 'audio/ogg', originalName: 'song.ogg', bytes: ogg, format: 'Ogg', open: 'Open, Voice recording, song.ogg' },
+    { kind: 'voice', mime: 'application/octet-stream', originalName: 'note.webm', bytes: ogg, format: 'Ogg', open: 'Open, Voice recording, note.webm' },
+  ];
+
+  for (const c of cases) {
+    it(`on iOS, ${c.mime} that really is ${c.format} explains it cannot be played and writes no file`, async () => {
+      platformMock.OS = 'ios';
+      const load = vi.fn(async () => c.bytes);
+      const instance = renderViewer({ enclosure: baseEnclosure(c), load });
+      await openIt(instance, c.open);
+      const text = texts(instance).join(' ');
+      expect(text).toContain(`${c.format} format`);
+      expect(text).toContain("can't play");
+      expect(tempNames).toHaveLength(0);
+      expect(instance.root.findAll((n) => typeof n.props.accessibilityLabel === 'string' && n.props.accessibilityLabel.startsWith('Open,'))).toHaveLength(0);
+      expect(instance.root.findAllByType(VideoView)).toHaveLength(0);
+    });
+  }
+
+  it('on iOS, a voice note labelled audio/webm that is really MP4 (recorded in Safari) is played as .m4a', async () => {
+    platformMock.OS = 'ios';
+    const instance = renderViewer({
+      enclosure: baseEnclosure({ kind: 'voice', mime: 'audio/webm', originalName: 'voice-recording-1.webm' }),
+      load: vi.fn(async () => mp4),
+    });
+    await openIt(instance, 'Open, Voice recording, voice-recording-1.webm');
+    expect(tempNames).toHaveLength(1);
+    expect(tempNames[0]).toMatch(/\.m4a$/);
+    expect(texts(instance)).toContain('Play');
+  });
+
+  it('on iOS, unrecognised bytes under a WebM label are reported as WebM rather than attempted', async () => {
+    platformMock.OS = 'ios';
+    const instance = renderViewer({
+      enclosure: baseEnclosure({ kind: 'voice', mime: 'audio/webm', originalName: 'n.webm' }),
+      load: vi.fn(async () => new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8])),
+    });
+    await openIt(instance, 'Open, Voice recording, n.webm');
+    expect(texts(instance).join(' ')).toContain('WebM format');
+    expect(tempNames).toHaveLength(0);
+  });
+
+  it('on Android, WebM is never inspected or blocked and plays as before', async () => {
+    const load = vi.fn(async () => webm);
+    const instance = renderViewer({ enclosure: baseEnclosure({ kind: 'voice', mime: 'audio/webm', originalName: 'note.webm' }), load });
+    await openIt(instance, 'Open, Voice recording, note.webm');
+    expect(tempNames[0]).toMatch(/\.webm$/);
+    expect(texts(instance)).toContain('Play');
+  });
+
+  it('on iOS, supported formats (m4a) are untouched', async () => {
+    platformMock.OS = 'ios';
+    const instance = renderViewer({ enclosure: baseEnclosure({ kind: 'voice', mime: 'audio/mp4', originalName: 'note.m4a' }), load: vi.fn(async () => mp4) });
+    await openIt(instance, 'Open, Voice recording, note.m4a');
+    expect(tempNames[0]).toMatch(/\.m4a$/);
+    expect(texts(instance)).toContain('Play');
+  });
+
+  it('on iOS, an image is never treated as unplayable media', () => {
+    platformMock.OS = 'ios';
+    const instance = renderViewer({ enclosure: baseEnclosure({ kind: 'image', mime: 'image/webp', originalName: 'pic.webp' }), load: vi.fn() });
+    expect(instance.root.findByProps({ accessibilityLabel: 'Open, Photograph, pic.webp' })).toBeTruthy();
+  });
+});
+
+describe('audio the player cannot load', () => {
+  const unknownAudio = {
+    id: 'm1',
+    kind: 'audio',
+    mime: 'audio/x-unknown',
+    caption: null,
+    originalName: 'memo.xyz',
+    released: false,
+    releasedAt: null,
+  };
+
+  beforeEach(() => {
+    mockAudioSnapshot = { playing: false };
+    audioListeners.clear();
+  });
+
+  async function openThenFail(os: string) {
+    platformMock.OS = os;
+    let instance!: TestRenderer.ReactTestRenderer;
+    await act(async () => {
+      instance = TestRenderer.create(<EnclosureViewer enclosure={unknownAudio} load={async () => new Uint8Array([1, 2, 3])} />);
+    });
+    await act(async () => instance.root.findByProps({ accessibilityRole: 'button' }).props.onPress());
+    await act(async () => {
+      mockAudioSnapshot = { playing: false, error: 'Cannot Open' };
+      audioListeners.forEach((listener) => listener());
+    });
+    return instance;
+  }
+
+  it('iOS: shows the unsupported message and removes the Play button', async () => {
+    const instance = await openThenFail('ios');
+    expect(texts(instance).join(' ')).toContain("This recording is in an unsupported format, which this device can't play.");
+    expect(instance.root.findAllByProps({ accessibilityRole: 'button' })).toHaveLength(0);
+  });
+
+  it('Android: unchanged', async () => {
+    const instance = await openThenFail('android');
+    expect(texts(instance)).toContain('Play');
+    expect(texts(instance).join(' ')).not.toContain('unsupported format');
   });
 });

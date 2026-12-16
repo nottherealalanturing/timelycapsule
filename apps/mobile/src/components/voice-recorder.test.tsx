@@ -3,11 +3,14 @@ import { Pressable, Text } from 'react-native';
 import TestRenderer from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+const platformMock = vi.hoisted(() => ({ OS: 'android' as string }));
+
 vi.mock('react-native', () => ({
   View: 'View',
   Text: 'Text',
   Pressable: 'Pressable',
   Modal: 'Modal',
+  Platform: platformMock,
   StyleSheet: { create: (styles: unknown) => styles },
 }));
 
@@ -18,6 +21,19 @@ vi.mock('react-native', () => ({
 // native-module mock in this codebase.
 vi.mock('expo-image-picker', () => ({}));
 vi.mock('expo-document-picker', () => ({}));
+
+const deletedFiles = vi.hoisted(() => [] as string[]);
+vi.mock('expo-file-system', () => ({
+  File: class {
+    constructor(public readonly uri: string) {}
+    get exists() {
+      return !deletedFiles.includes(this.uri);
+    }
+    delete() {
+      deletedFiles.push(this.uri);
+    }
+  },
+}));
 
 /**
  * `expo-audio` is a native module with no JS-only fallback (confirmed
@@ -30,6 +46,7 @@ vi.mock('expo-document-picker', () => ({}));
  * test.ts` already uses for the picker modules.
  */
 const requestRecordingPermissionsAsync = vi.fn();
+const setAudioModeAsync = vi.fn();
 const recorderRecord = vi.fn();
 const recorderStop = vi.fn();
 const recorderPrepare = vi.fn();
@@ -95,16 +112,19 @@ const player = {
 // hook's caller (`RecordingElapsed`) only during the 'recording' stage;
 // this spy lets tests confirm it actually stops being called once that
 // stage ends, rather than merely stopping its return value from being used.
+let recorderStateExtra: Record<string, unknown> = {};
 const useAudioRecorderStateSpy = vi.fn((_recorder: unknown, _interval?: number) => ({
   canRecord: true,
   isRecording: recorderIsRecording,
   durationMillis: recorderStateDurationMillis,
   url: recorderUri,
+  ...recorderStateExtra,
 }));
 
 vi.mock('expo-audio', () => ({
   RecordingPresets: { HIGH_QUALITY: {} },
   requestRecordingPermissionsAsync: (...args: unknown[]) => requestRecordingPermissionsAsync(...args),
+  setAudioModeAsync: (...args: unknown[]) => setAudioModeAsync(...args),
   useAudioRecorder: () => recorder,
   useAudioRecorderState: (recorder: unknown, interval?: number) => useAudioRecorderStateSpy(recorder, interval),
   useAudioPlayer: () => player,
@@ -140,6 +160,9 @@ describe('VoiceRecorder', () => {
     onAccept = vi.fn();
     onCancel = vi.fn();
     requestRecordingPermissionsAsync.mockReset().mockResolvedValue({ granted: true });
+    setAudioModeAsync.mockReset().mockResolvedValue(undefined);
+    platformMock.OS = 'android';
+    recorderStateExtra = {};
     recorderRecord.mockReset();
     recorderStop.mockReset().mockResolvedValue(undefined);
     recorderPrepare.mockReset().mockResolvedValue(undefined);
@@ -491,6 +514,250 @@ describe('VoiceRecorder', () => {
         logSpy.mockRestore();
         errorSpy.mockRestore();
       }
+    });
+  });
+  describe('iOS audio session', () => {
+    it('enables recording in the audio mode before preparing, on iOS', async () => {
+      platformMock.OS = 'ios';
+      const order: string[] = [];
+      setAudioModeAsync.mockImplementation(async () => void order.push('mode'));
+      recorderPrepare.mockImplementation(async () => void order.push('prepare'));
+      const instance = await render();
+      await act(async () => byLabel(instance, 'Start recording')!.props.onPress());
+      expect(setAudioModeAsync).toHaveBeenCalledWith({ allowsRecording: true, playsInSilentMode: true });
+      expect(order).toEqual(['mode', 'prepare']);
+    });
+
+    it('turns recording back off after stop, so playback of the take uses the normal session', async () => {
+      platformMock.OS = 'ios';
+      recorderUri = 'file:///take.m4a';
+      const instance = await render();
+      await act(async () => byLabel(instance, 'Start recording')!.props.onPress());
+      await act(async () => byLabel(instance, 'Stop recording')!.props.onPress());
+      expect(setAudioModeAsync).toHaveBeenLastCalledWith({ allowsRecording: false });
+    });
+
+    it('restores the audio mode when unmounted mid-recording', async () => {
+      platformMock.OS = 'ios';
+      const instance = await render();
+      await act(async () => byLabel(instance, 'Start recording')!.props.onPress());
+      await act(async () => instance.unmount());
+      expect(setAudioModeAsync).toHaveBeenLastCalledWith({ allowsRecording: false });
+    });
+
+    it('shows the microphone error, stays idle and restores the mode if the audio mode cannot be set', async () => {
+      platformMock.OS = 'ios';
+      setAudioModeAsync.mockRejectedValueOnce(new Error('session busy'));
+      const instance = await render();
+      await act(async () => byLabel(instance, 'Start recording')!.props.onPress());
+      expect(recorderRecord).not.toHaveBeenCalled();
+      expect(texts(instance).join(' ')).toContain('No microphone available, or permission was refused.');
+      expect(byLabel(instance, 'Start recording')).toBeDefined();
+      expect(setAudioModeAsync).toHaveBeenLastCalledWith({ allowsRecording: false });
+    });
+
+    it('does not touch the audio mode at all if recording was never started', async () => {
+      platformMock.OS = 'ios';
+      const instance = await render();
+      await act(async () => byLabel(instance, 'Cancel')!.props.onPress());
+      await act(async () => instance.unmount());
+      expect(setAudioModeAsync).not.toHaveBeenCalled();
+    });
+
+    it('never touches the audio mode on Android', async () => {
+      recorderUri = 'file:///take.m4a';
+      const instance = await render();
+      await act(async () => byLabel(instance, 'Start recording')!.props.onPress());
+      await act(async () => byLabel(instance, 'Stop recording')!.props.onPress());
+      await act(async () => instance.unmount());
+      expect(setAudioModeAsync).not.toHaveBeenCalled();
+      expect(recorderRecord).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('interruption', () => {
+    it('on Android, the recorder reporting that it stopped does NOT end the recording (RC1 lifecycle unchanged)', async () => {
+      platformMock.OS = 'android';
+      recorderUri = 'file:///take.m4a';
+      const instance = await render();
+      await act(async () => byLabel(instance, 'Start recording')!.props.onPress());
+      recorderIsRecording = false;
+      await act(async () => {
+        vi.advanceTimersByTime(600);
+        instance.update(<VoiceRecorder onAccept={onAccept} onCancel={onCancel} />);
+      });
+      expect(recorderStop).not.toHaveBeenCalled();
+      expect(byLabel(instance, 'Stop recording')).toBeDefined();
+      expect(texts(instance).join(' ')).toContain('Recording');
+      expect(texts(instance).join(' ')).not.toContain('Ready');
+    });
+
+    it('on Android, a media-services reset flag is ignored, and the user\'s own Stop still produces the take', async () => {
+      platformMock.OS = 'android';
+      recorderUri = 'file:///take.m4a';
+      const instance = await render();
+      await act(async () => byLabel(instance, 'Start recording')!.props.onPress());
+      recorderStateExtra = { mediaServicesDidReset: true };
+      await act(async () => {
+        instance.update(<VoiceRecorder onAccept={onAccept} onCancel={onCancel} />);
+      });
+      expect(texts(instance).join(' ')).not.toContain('interrupted');
+      expect(byLabel(instance, 'Stop recording')).toBeDefined();
+      await act(async () => byLabel(instance, 'Stop recording')!.props.onPress());
+      expect(recorderStop).toHaveBeenCalledTimes(1);
+      expect(texts(instance).join(' ')).toContain('Ready');
+    });
+
+    it('keeps the take and moves to ready when the OS stops the recorder mid-recording', async () => {
+      platformMock.OS = 'ios';
+      recorderUri = 'file:///take.m4a';
+      const instance = await render();
+      await act(async () => byLabel(instance, 'Start recording')!.props.onPress());
+      recorderIsRecording = false; // e.g. an incoming call
+      await act(async () => {
+        vi.advanceTimersByTime(300);
+        instance.update(<VoiceRecorder onAccept={onAccept} onCancel={onCancel} />);
+      });
+      expect(texts(instance).join(' ')).toContain('Ready');
+      expect(byLabel(instance, 'Enclose this')).toBeDefined();
+    });
+
+    it('stops the recorder only once when the user taps Stop as the OS interrupts', async () => {
+      platformMock.OS = 'ios';
+      recorderUri = 'file:///take.m4a';
+      const instance = await render();
+      await act(async () => byLabel(instance, 'Start recording')!.props.onPress());
+      recorderIsRecording = false;
+      await act(async () => {
+        const stopButton = byLabel(instance, 'Stop recording')!;
+        void stopButton.props.onPress();
+        void stopButton.props.onPress();
+      });
+      expect(recorderStop).toHaveBeenCalledTimes(1);
+      expect(texts(instance).join(' ')).toContain('Ready');
+    });
+
+    it('returns to idle with an error when the media services were reset', async () => {
+      platformMock.OS = 'ios';
+      const instance = await render();
+      await act(async () => byLabel(instance, 'Start recording')!.props.onPress());
+      recorderStateExtra = { mediaServicesDidReset: true };
+      await act(async () => {
+        instance.update(<VoiceRecorder onAccept={onAccept} onCancel={onCancel} />);
+      });
+      expect(texts(instance).join(' ')).toContain('The recording was interrupted. Try recording again.');
+      expect(byLabel(instance, 'Start recording')).toBeDefined();
+    });
+  });
+
+  describe.each(['ios', 'android'])('recording file cleanup (%s)', (os) => {
+    const URI = 'file:///cache/ExpoAudio/take.m4a';
+
+    beforeEach(() => {
+      platformMock.OS = os;
+      deletedFiles.length = 0;
+      recorderPrepare.mockImplementation(async () => {
+        recorderUri = URI;
+      });
+      recorderStop.mockImplementation(async () => {
+        recorderIsRecording = false;
+      });
+    });
+
+    const press = (instance: TestRenderer.ReactTestRenderer, label: string) =>
+      act(async () => byLabel(instance, label)!.props.onPress());
+    const close = (instance: TestRenderer.ReactTestRenderer) => act(async () => instance.unmount());
+
+    async function readyTake() {
+      const instance = await render();
+      await press(instance, 'Start recording');
+      await press(instance, 'Stop recording');
+      return instance;
+    }
+
+    it('deletes a discarded take once the sheet closes', async () => {
+      const instance = await readyTake();
+      await press(instance, 'Discard');
+      expect(onCancel).toHaveBeenCalled();
+      await close(instance);
+      expect(deletedFiles).toEqual([URI]);
+    });
+
+    it('deletes a take abandoned without pressing any button', async () => {
+      const instance = await readyTake();
+      await close(instance);
+      expect(deletedFiles).toEqual([URI]);
+    });
+
+    it('deletes a recording closed while still running', async () => {
+      const instance = await render();
+      await press(instance, 'Start recording');
+      await close(instance);
+      expect(recorderStop).toHaveBeenCalled();
+      expect(deletedFiles).toContain(URI);
+    });
+
+    it('keeps an accepted take for the uploader, including after the sheet closes', async () => {
+      const instance = await readyTake();
+      await press(instance, 'Enclose this');
+      await close(instance);
+      expect(onAccept.mock.calls[0]![0]).toMatchObject({ uri: URI, isRecording: true });
+      expect(deletedFiles).toEqual([]);
+    });
+
+    it('does not delete before recording again, which overwrites the same file', async () => {
+      const instance = await readyTake();
+      await press(instance, 'Record again');
+      expect(deletedFiles).toEqual([]);
+    });
+
+    it('deletes the file when the take cannot be prepared', async () => {
+      recorderStop.mockRejectedValue(new Error('stop failed'));
+      const instance = await readyTake();
+      expect(deletedFiles).toEqual([URI]);
+      expect(texts(instance).join(' ')).toContain("couldn't be prepared");
+    });
+
+    it('deletes the file when starting fails after it was created', async () => {
+      recorderRecord.mockImplementation(() => {
+        throw new Error('no input');
+      });
+      const instance = await render();
+      await press(instance, 'Start recording');
+      expect(deletedFiles).toEqual([URI]);
+    });
+
+    it('never starts recording, and leaves no file, when closed while preparing', async () => {
+      let finish!: () => void;
+      recorderPrepare.mockImplementation(
+        () =>
+          new Promise<void>((resolve) => {
+            finish = () => {
+              recorderUri = URI;
+              resolve();
+            };
+          }),
+      );
+      const instance = await render();
+      await press(instance, 'Start recording');
+      await close(instance);
+      await act(async () => finish());
+      expect(recorderRecord).not.toHaveBeenCalled();
+      expect(deletedFiles).toEqual([URI]);
+    });
+
+    // Android writes a new file for every take; iOS writes over the same one. Either way only the accepted one stays.
+    it('after recording again, deletes the replaced take and keeps the accepted one', async () => {
+      let n = 0;
+      recorderPrepare.mockImplementation(async () => {
+        recorderUri = `file:///cache/Audio/take-${++n}.m4a`;
+      });
+      const instance = await readyTake();
+      await press(instance, 'Record again');
+      await press(instance, 'Stop recording');
+      await press(instance, 'Enclose this');
+      await close(instance);
+      expect(deletedFiles).toEqual(['file:///cache/Audio/take-1.m4a']);
     });
   });
 });

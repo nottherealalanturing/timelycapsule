@@ -27,6 +27,7 @@ const push = vi.fn();
 let routeId = '11111111-1111-1111-1111-111111111111';
 const router = { back, push };
 vi.mock('expo-secure-store', () => ({
+  WHEN_UNLOCKED_THIS_DEVICE_ONLY: 6,
   getItemAsync: async () => null,
   setItemAsync: async () => {},
   deleteItemAsync: async () => {},
