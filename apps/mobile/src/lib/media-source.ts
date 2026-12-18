@@ -49,12 +49,14 @@ export interface PickedMedia {
   width?: number;
   height?: number;
   durationMs?: number;
+  /** A take this app recorded itself, so the app may delete the file once it is finished with. */
+  isRecording?: boolean;
 }
 
 export type PickResult =
   | { status: 'picked'; media: PickedMedia[] }
   | { status: 'cancelled' }
-  | { status: 'permission_denied' };
+  | { status: 'permission_denied'; canAskAgain: boolean };
 
 /**
  * Mirrors `apps/api/src/modules/media/mime.ts`'s own `MIME_TO_KIND` allow-
@@ -119,7 +121,7 @@ function normalizeDocumentPickerAsset(asset: DocumentPicker.DocumentPickerAsset)
  */
 export async function pickFromCamera(): Promise<PickResult> {
   const permission = await ImagePicker.requestCameraPermissionsAsync();
-  if (!permission.granted) return { status: 'permission_denied' };
+  if (!permission.granted) return { status: 'permission_denied', canAskAgain: permission.canAskAgain !== false };
 
   const result = await ImagePicker.launchCameraAsync({ mediaTypes: ['images', 'videos'] });
   if (result.canceled) return { status: 'cancelled' };
@@ -129,7 +131,7 @@ export async function pickFromCamera(): Promise<PickResult> {
 /** Same just-in-time rule as `pickFromCamera` — requested only when "Photo & Video Library" is tapped. */
 export async function pickFromLibrary(): Promise<PickResult> {
   const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
-  if (!permission.granted) return { status: 'permission_denied' };
+  if (!permission.granted) return { status: 'permission_denied', canAskAgain: permission.canAskAgain !== false };
 
   // Multiple selection matches web's own `<input type="file" multiple>` —
   // the product lets a writer enclose several photos/videos in one pass on
@@ -189,6 +191,7 @@ export function formatMediaSize(n: number | null): string {
 export function normalizeVoiceRecording(uri: string, durationMs: number): PickedMedia {
   return {
     uri,
+    isRecording: true,
     name: `Voice recording ${new Date().toISOString()}.m4a`,
     mimeType: 'audio/mp4',
     sizeBytes: null,

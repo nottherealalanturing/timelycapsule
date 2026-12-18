@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 // file's real import of api-error-copy.ts transitively pulls in api-client.ts.
 vi.mock('react-native', () => ({ Platform: { OS: 'ios' } }));
 vi.mock('expo-secure-store', () => ({
+  WHEN_UNLOCKED_THIS_DEVICE_ONLY: 6,
   getItemAsync: vi.fn(async () => null),
   setItemAsync: vi.fn(async () => {}),
   deleteItemAsync: vi.fn(async () => {}),

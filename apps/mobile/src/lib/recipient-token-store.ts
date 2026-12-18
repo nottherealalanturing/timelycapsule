@@ -1,4 +1,4 @@
-import * as SecureStore from 'expo-secure-store';
+import { deleteSecret, getSecret, setSecret } from './secure-storage';
 
 /**
  * One-time recipient access tokens, kept in SecureStore until the owner says
@@ -27,7 +27,7 @@ function inOrder<T>(task: () => Promise<T>): Promise<T> {
 async function readIndex(accountId: string): Promise<string[][]> {
   const pages: string[][] = [];
   for (;;) {
-    const raw = await SecureStore.getItemAsync(indexKey(accountId, pages.length));
+    const raw = await getSecret(indexKey(accountId, pages.length));
     if (raw === null) return pages;
     pages.push(JSON.parse(raw) as string[]);
   }
@@ -41,14 +41,14 @@ export function saveRecipientToken(accountId: string, recipientId: string, acces
       const append = last && last.length < PAGE_SIZE;
       const page = append ? pages.length - 1 : pages.length;
       // Indexed before the token is written, so no token can exist that logout would miss.
-      await SecureStore.setItemAsync(indexKey(accountId, page), JSON.stringify(append ? [...last, recipientId] : [recipientId]));
+      await setSecret(indexKey(accountId, page), JSON.stringify(append ? [...last, recipientId] : [recipientId]));
     }
-    await SecureStore.setItemAsync(tokenKey(accountId, recipientId), accessToken);
+    await setSecret(tokenKey(accountId, recipientId), accessToken);
   });
 }
 
 export function getRecipientToken(accountId: string, recipientId: string): Promise<string | null> {
-  return SecureStore.getItemAsync(tokenKey(accountId, recipientId));
+  return getSecret(tokenKey(accountId, recipientId));
 }
 
 /**
@@ -57,7 +57,7 @@ export function getRecipientToken(accountId: string, recipientId: string): Promi
  */
 export async function forgetRecipientToken(accountId: string, recipientId: string): Promise<void> {
   try {
-    await SecureStore.deleteItemAsync(tokenKey(accountId, recipientId));
+    await deleteSecret(tokenKey(accountId, recipientId));
   } catch {
     // Still indexed, so logout tries again.
   }
@@ -67,7 +67,7 @@ export async function forgetRecipientToken(accountId: string, recipientId: strin
 export function hasRecipientTokens(accountId: string): Promise<boolean> {
   return inOrder(async () => {
     for (const id of (await readIndex(accountId)).flat()) {
-      if (await SecureStore.getItemAsync(tokenKey(accountId, id))) return true;
+      if (await getSecret(tokenKey(accountId, id))) return true;
     }
     return false;
   });
@@ -79,8 +79,8 @@ export function clearRecipientTokens(accountId: string): Promise<void> {
     const pages = await readIndex(accountId);
     // Last page first, so a failure never leaves a gap that would hide later pages.
     for (let page = pages.length - 1; page >= 0; page -= 1) {
-      await Promise.all(pages[page]!.map((id) => SecureStore.deleteItemAsync(tokenKey(accountId, id))));
-      await SecureStore.deleteItemAsync(indexKey(accountId, page));
+      await Promise.all(pages[page]!.map((id) => deleteSecret(tokenKey(accountId, id))));
+      await deleteSecret(indexKey(accountId, page));
     }
   });
 }

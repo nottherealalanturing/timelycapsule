@@ -1,10 +1,11 @@
 import express from 'express';
 import helmet from 'helmet';
 import cors from 'cors';
+import pino from 'pino';
 import { pinoHttp } from 'pino-http';
 import { HealthResponseSchema, PROTOCOL_VERSION, ProtocolStateSchema, SystemTimeResponseSchema } from '@tc/contracts';
 import type { Database } from './db/client.js';
-import { logger, redactRequestForLog } from './logger.js';
+import { logger, redactRequestForLog, safeErrSerializer } from './logger.js';
 import { errorHandler } from './middleware/error-handler.js';
 import { notFoundHandler } from './middleware/not-found.js';
 import { authRouter } from './modules/auth/index.js';
@@ -76,7 +77,18 @@ export function createApp(db: Database): express.Express {
       },
     }),
   );
-  app.use(pinoHttp({ logger, serializers: { req: redactRequestForLog } }));
+  // Not wrapped: wrapping would run pino's own error serializer over the raw error before ours sees it.
+  app.use(
+    pinoHttp({
+      logger,
+      wrapSerializers: false,
+      serializers: {
+        req: (req) => redactRequestForLog(pino.stdSerializers.req(req)),
+        res: pino.stdSerializers.res,
+        err: safeErrSerializer,
+      },
+    }),
+  );
   // No capsule link or key belongs on the server, whatever field it arrives in.
   app.use(markPauseExemption);
   app.use(refuseLinkSecrets);

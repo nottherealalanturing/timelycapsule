@@ -21,6 +21,7 @@ const shareFn = vi.fn();
 const alertFn = vi.fn();
 const secureStore = new Map<string, string>();
 vi.mock('expo-secure-store', () => ({
+  WHEN_UNLOCKED_THIS_DEVICE_ONLY: 6,
   getItemAsync: async (key: string) => secureStore.get(key) ?? null,
   setItemAsync: async (key: string, value: string) => void secureStore.set(key, value),
   deleteItemAsync: async (key: string) => void secureStore.delete(key),

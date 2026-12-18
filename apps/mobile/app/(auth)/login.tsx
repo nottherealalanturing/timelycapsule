@@ -2,6 +2,7 @@ import { useRouter } from 'expo-router';
 import { useState } from 'react';
 import { ActivityIndicator, KeyboardAvoidingView, Platform, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { Button } from '../../src/components/form';
+import { PrivacyLink } from '../../src/components/privacy-link';
 import { ApiClientError } from '../../src/lib/api-client';
 import { useAuth } from '../../src/lib/auth-context';
 import { colors, radius, space } from '../../src/lib/tokens';
@@ -99,6 +100,7 @@ export default function LoginScreen() {
         </TouchableOpacity>
         <Button quiet label="Create an account" onPress={() => router.push('/(auth)/signup')} />
         <Button quiet label="Write without an account" onPress={() => router.push('/write')} />
+        <PrivacyLink />
       </View>
     </KeyboardAvoidingView>
   );

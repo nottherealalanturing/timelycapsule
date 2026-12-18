@@ -3,19 +3,12 @@ import { DrizzleQueryError } from 'drizzle-orm/errors';
 import pino from 'pino';
 import { describe, expect, it, vi } from 'vitest';
 import { LOG_REDACT_OPTIONS, safeErrSerializer } from '../../logger.js';
-import { scrubKeyFragments } from './ledger.js';
 
 const KEY = 'SECRETKEYMATERIAL123_-abc';
 const LINK = `https://timelycapsule.com/c/tok123#k=${KEY}`;
 
 describe('F1 phase 0: the recipient key is not persisted or logged', () => {
-  it('scrubs key fragments from any ledger payload, at any depth', () => {
-    const out = JSON.stringify(scrubKeyFragments({ link: LINK, nested: [{ u: `x ${LINK} y` }, `#k2=${KEY}`, `#p2=${KEY}`] }));
-    expect(out).not.toContain(KEY);
-    expect(out).toContain('#[redacted]');
-  });
-
-  it('sends something-waiting with no link, and records only the sender name', async () => {
+  it('sends something-waiting with no link, and records neither link nor payload', async () => {
     const inserted: unknown[] = [];
     const db = {
       insert: () => ({ values: (v: unknown) => { inserted.push(v); return { returning: async () => [{ id: 'r1', attempts: 0 }] }; } }),
@@ -26,7 +19,7 @@ describe('F1 phase 0: the recipient key is not persisted or logged', () => {
     const adapterMod = await import('./get-adapter.js');
     vi.spyOn(adapterMod, 'getEmailAdapter').mockReturnValue({ send: async (m: (typeof sent)[number]) => { sent.push(m); return { providerId: 'p1' }; } } as never);
     await sendSomethingWaiting(db as never, 'a@example.com', { senderName: 'Sam' });
-    expect(inserted).toEqual([expect.objectContaining({ payload: { senderName: 'Sam' } })]);
+    expect(inserted).toEqual([{ channel: 'email', toRef: 'a@example.com', template: 'something-waiting', state: 'queued' }]);
     for (const body of [sent[0]!.html, sent[0]!.text]) {
       expect(body).not.toMatch(/\/c\/|#k|href=|timelycapsule\.com/);
     }

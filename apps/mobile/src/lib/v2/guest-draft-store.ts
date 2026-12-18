@@ -26,17 +26,17 @@ export async function saveGuestDraft(draft: GuestDraft): Promise<void> {
   );
 }
 
-export async function loadGuestDraft(): Promise<GuestDraft | null> {
+/** Null when there is no letter. Throws when there is one that cannot be read, so a caller never takes it for none. */
+export async function readGuestDraft(): Promise<GuestDraft | null> {
   const db = await openDraftDb();
   const row = await db.getFirstAsync<{ iv: string; ciphertext: string }>(`SELECT iv, ciphertext FROM guest_draft WHERE id = ?`, [ROW]);
   if (!row) return null;
-  try {
-    const bytes = await decryptBytes(await getLocalDraftKey(), fromBase64Url(row.iv), fromBase64Url(row.ciphertext));
-    return JSON.parse(new TextDecoder().decode(bytes)) as GuestDraft;
-  } catch {
-    return null;
-  }
+  const bytes = await decryptBytes(await getLocalDraftKey(), fromBase64Url(row.iv), fromBase64Url(row.ciphertext));
+  return JSON.parse(new TextDecoder().decode(bytes)) as GuestDraft;
 }
+
+/** For the writing screen, which starts afresh over a letter it cannot read. */
+export const loadGuestDraft = (): Promise<GuestDraft | null> => readGuestDraft().catch(() => null);
 
 export async function clearGuestDraft(): Promise<void> {
   const db = await openDraftDb();

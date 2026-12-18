@@ -18,6 +18,7 @@ vi.mock('react-native', () => ({
   TextInput: 'TextInput',
   ScrollView: 'ScrollView',
   Image: 'Image',
+  Platform: { OS: 'android' },
   StyleSheet: { create: (styles: unknown) => styles },
   findNodeHandle: vi.fn(() => 1),
   AccessibilityInfo: {

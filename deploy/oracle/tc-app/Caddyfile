@@ -8,14 +8,14 @@
 # cannot spoof it. The API receives exactly ONE address in X-Forwarded-For and
 # trusts exactly one hop (TRUST_PROXY_HOPS=1).
 {
-	# Recipient access tokens travel in the request path. Caddy's own logger (upstream errors and the like)
+	# Recipient access tokens travel in the request path, and search terms (`q`) and addresses in queries. Caddy's own logger (upstream errors and the like)
 	# records the request too, so it needs the same masking as the access log below.
 	log default {
 		format filter {
 			wrap json
 			fields {
-				request>uri regexp "(?i)(/r/|/c/|/o/|[?&]placeGate=|[?&]identityGate=|[?&]token=|[?&]guestToken=)[^/?#&]+" "${1}[redacted]"
-				request>headers>Referer regexp "(?i)(/r/|/c/|/o/|[?&]token=|[?&]guestToken=)[^/?#&]+" "${1}[redacted]"
+				request>uri regexp "(?i)(?:(/r/|/c/|/o/|/blocks/|[?&]placeGate=|[?&]identityGate=|[?&]token=|[?&]guestToken=)[^/?#&]+|([?&]q=)[^&#]+|([?&][^=&#]*=)[^&#]*(?:@|%40)[^&#]*)" "${1}${2}${3}[redacted]"
+				request>headers>Referer regexp "(?i)(?:(/r/|/c/|/o/|/blocks/|[?&]token=|[?&]guestToken=)[^/?#&]+|([?&]q=)[^&#]+|([?&][^=&#]*=)[^&#]*(?:@|%40)[^&#]*)" "${1}${2}${3}[redacted]"
 			}
 		}
 	}
@@ -52,8 +52,8 @@
 		format filter {
 			wrap json
 			fields {
-				request>uri regexp "(?i)(/r/|/c/|/o/|[?&]placeGate=|[?&]identityGate=|[?&]token=|[?&]guestToken=)[^/?#&]+" "${1}[redacted]"
-				request>headers>Referer regexp "(?i)(/r/|/c/|/o/|[?&]token=|[?&]guestToken=)[^/?#&]+" "${1}[redacted]"
+				request>uri regexp "(?i)(?:(/r/|/c/|/o/|/blocks/|[?&]placeGate=|[?&]identityGate=|[?&]token=|[?&]guestToken=)[^/?#&]+|([?&]q=)[^&#]+|([?&][^=&#]*=)[^&#]*(?:@|%40)[^&#]*)" "${1}${2}${3}[redacted]"
+				request>headers>Referer regexp "(?i)(?:(/r/|/c/|/o/|/blocks/|[?&]token=|[?&]guestToken=)[^/?#&]+|([?&]q=)[^&#]+|([?&][^=&#]*=)[^&#]*(?:@|%40)[^&#]*)" "${1}${2}${3}[redacted]"
 			}
 		}
 	}

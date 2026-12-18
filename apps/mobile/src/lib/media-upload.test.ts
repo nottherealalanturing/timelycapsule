@@ -1,4 +1,5 @@
 import { encryptAttachment, newGuestCapsuleKey } from '@tc/crypto/v2';
+import { readFileSync } from 'node:fs';
 import { openMedia } from '../../../../packages/crypto/src/v2/objects';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -72,6 +73,8 @@ describe('media-upload.ts', () => {
         complete: completeFn,
         encrypt: async (mediaId: string, bytes: Uint8Array) => (await encryptAttachment(capsuleKey, CAPSULE_ID, bytes, mediaId)).blob,
         describe: describeFn,
+        // The placeholder bytes below are not a real picture, so the uploader asks; these cases say yes.
+        confirmUnchanged: vi.fn(async () => true),
       };
       createTicketFn.mockResolvedValue({
         mediaId: MEDIA_ID,
@@ -103,6 +106,39 @@ describe('media-upload.ts', () => {
       // real file, not garbage.
       const decrypted = await openMedia(capsuleKey, CAPSULE_ID, MEDIA_ID, putBody);
       expect(decrypted).toEqual(fileBytes);
+    });
+
+    it('removes location from a photo before encrypting it, without changing its length', async () => {
+      const { capsuleKey, target } = await setUp();
+      const original = new Uint8Array(readFileSync(new URL('../../../../packages/media-sanitize/test-fixtures/photo.jpg', import.meta.url)));
+      fileBytes = original.slice();
+
+      await encloseMedia(CAPSULE_ID, pickedMedia(), 'idem-key-1', target, () => {});
+
+      const putBody = (globalThis.fetch as ReturnType<typeof vi.fn>).mock.calls[0]![1].body as Uint8Array;
+      const sent = await openMedia(capsuleKey, CAPSULE_ID, MEDIA_ID, putBody);
+      expect(sent.length).toBe(original.length);
+      expect(Buffer.from(sent).toString('latin1')).not.toMatch(/FAKEMAKE|FAKEMODEL|FAKESERIAL|FAKECITY/);
+      expect(Buffer.from(original).toString('latin1')).toContain('FAKEMAKE');
+      expect(target.confirmUnchanged).not.toHaveBeenCalled();
+    });
+
+    it('asks about a file it cannot clean, and sends nothing when the sender cancels', async () => {
+      const { target } = await setUp();
+      target.confirmUnchanged.mockResolvedValue(false);
+
+      await expect(encloseMedia(CAPSULE_ID, pickedMedia(), 'idem-key-1', target, () => {})).resolves.toBeNull();
+
+      expect(target.confirmUnchanged).toHaveBeenCalledWith('photo.jpg');
+      expect(createTicketFn).not.toHaveBeenCalled();
+      expect(globalThis.fetch).not.toHaveBeenCalled();
+    });
+
+    it('does not ask about a document', async () => {
+      const { target } = await setUp();
+      await encloseMedia(CAPSULE_ID, pickedMedia({ name: 'a.pdf', mimeType: 'application/pdf' }), 'idem-key-1', target, () => {});
+      expect(target.confirmUnchanged).not.toHaveBeenCalled();
+      expect(createTicketFn).toHaveBeenCalled();
     });
 
     it('creates the ticket with the encrypted length, not the original plaintext size', async () => {
@@ -184,9 +220,10 @@ describe('media-upload.ts', () => {
         mediaIds.push(p.mediaId);
       });
 
-      expect(stages).toEqual(['encrypting', 'sending', 'sending', 'finishing', 'enclosed']);
-      expect(mediaIds[0]).toBeUndefined(); // not known yet during 'encrypting'
-      expect(mediaIds.slice(1)).toEqual([MEDIA_ID, MEDIA_ID, MEDIA_ID, MEDIA_ID]);
+      // Reported again once the ticket exists, so a failure while encrypting still names the server's row.
+      expect(stages).toEqual(['encrypting', 'encrypting', 'sending', 'sending', 'finishing', 'enclosed']);
+      expect(mediaIds[0]).toBeUndefined(); // no ticket yet
+      expect(mediaIds.slice(1)).toEqual([MEDIA_ID, MEDIA_ID, MEDIA_ID, MEDIA_ID, MEDIA_ID]);
     });
 
     it('throws (and never calls complete) when a part PUT fails, without swallowing the error', async () => {

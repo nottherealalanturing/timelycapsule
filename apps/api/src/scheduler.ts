@@ -2,6 +2,7 @@ import './env.js';
 import { db } from './db/client.js';
 import { logger } from './logger.js';
 import { systemClock } from './lib/clock.js';
+import { deleteExpiredOutboundMessages } from './modules/email/index.js';
 import { getQueue, stopQueue, promoteDueActions, sweep, reresolveWallClockActions, reconcileScheduledUnlocks } from './modules/scheduler/index.js';
 
 /**
@@ -45,6 +46,9 @@ async function main(): Promise<void> {
 
   let lastReconcileAt = 0;
   let lastResolveAt = 0;
+  let lastRetentionAt = 0;
+  // Off unless set: turning it on deletes rows already in the database, which is approved separately.
+  const retention = process.env.OUTBOUND_RETENTION_ENABLED === 'true';
 
   while (running) {
     try {
@@ -59,6 +63,11 @@ async function main(): Promise<void> {
       if (now - lastResolveAt >= DAILY_MS) {
         await reresolveWallClockActions(db, systemClock);
         lastResolveAt = now;
+      }
+      if (retention && now - lastRetentionAt >= DAILY_MS) {
+        const deleted = await deleteExpiredOutboundMessages(db, systemClock.now());
+        logger.info({ event: 'outbound_retention', deleted }, 'Old email records deleted');
+        lastRetentionAt = now;
       }
       await pingHealthcheck(true);
     } catch (err) {

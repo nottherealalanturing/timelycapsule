@@ -3600,3 +3600,16 @@ faster). Fixed: guest-claim list race (mobile), earlier outage sign-out. Pause e
 (spoofed headers refused). The one API test failure was my own mid-run edit. Review package r3 built (private, unsent).
 Remaining blockers: independent crypto review, real R2, real-backup rehearsal, physical-device and iOS checks,
 Android release signing.
+
+## 2026-12-16 — privacy remediation (uncommitted, not deployed or released)
+Done: email records store no payload; account purge deletes rows addressed to the account; 90-day deletion written but
+off unless `OUTBOUND_RETENTION_ENABLED=true` (it deletes existing rows, so switching it on needs its own approval);
+addresses masked in API logs, stored job errors and Caddy filters. New `packages/media-sanitize` removes location and
+device details from photos and videos, in place and without re-encoding, on all four upload paths.
+Decisions: files that cannot be cleaned ask "attach unchanged or cancel"; Apple HDR maker-note tags are kept.
+Review fixes (same day): error redaction builds a bounded copy (`apps/api/src/lib/log-safety.ts`), never writes to the
+original and falls back to a bare description; search terms (`q`) are omitted by the request serializer and by the Caddy
+filters; media with location left in an unrecognised place is no longer reported as cleaned. Caddyfile validated and its
+masking checked with Caddy 2.11.9 locally (not reloaded anywhere).
+Final review: address masking no longer has length limits (every address `z.string().email()` accepts is masked).
+Not done: device tests with real geotagged media; profile pictures keep their metadata; privacy policy not published.

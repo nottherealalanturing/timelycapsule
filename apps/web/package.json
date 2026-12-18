@@ -20,6 +20,7 @@
     "@tc/contracts": "workspace:*",
     "@tc/core": "workspace:*",
     "@tc/crypto": "workspace:^",
+    "@tc/media-sanitize": "workspace:*",
     "@tc/ui-web": "workspace:*",
     "@tiptap/extension-placeholder": "^3.29.0",
     "@tiptap/react": "^3.29.0",

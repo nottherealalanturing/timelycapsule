@@ -71,7 +71,12 @@ export class R2StorageAdapter implements StorageAdapter {
   }
 
   async abortMultipartUpload(key: string, uploadId: string): Promise<void> {
-    await this.client.send(new AbortMultipartUploadCommand({ Bucket: this.bucket, Key: key, UploadId: uploadId }));
+    try {
+      await this.client.send(new AbortMultipartUploadCommand({ Bucket: this.bucket, Key: key, UploadId: uploadId }));
+    } catch (err) {
+      // Expired, already aborted or completed: there is no upload left to abort, which is what was asked for.
+      if ((err as { name?: string }).name !== 'NoSuchUpload') throw err;
+    }
   }
 
   async headObject(key: string): Promise<HeadResult | null> {

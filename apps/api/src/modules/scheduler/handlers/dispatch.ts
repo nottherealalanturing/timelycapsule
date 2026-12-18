@@ -1,7 +1,7 @@
 import { eq } from 'drizzle-orm';
 import type { Database } from '../../../db/client.js';
 import type { Clock } from '../../../lib/clock.js';
-import { logger } from '../../../logger.js';
+import { logger, safeErrorText } from '../../../logger.js';
 import { scheduledActions } from '../../../db/schema/index.js';
 
 /** After this many failed attempts, stop retrying and leave the row terminally `failed` — surfaces in the sweeper's alarm-adjacent audit trail rather than looping forever. */
@@ -32,7 +32,7 @@ export async function runAction(
     await handler({ db, clock, subjectId: action.subjectId });
     await db.update(scheduledActions).set({ state: 'done' }).where(eq(scheduledActions.id, action.actionId));
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
+    const message = safeErrorText(err);
     const [row] = await db
       .select({ attempts: scheduledActions.attempts })
       .from(scheduledActions)

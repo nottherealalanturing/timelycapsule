@@ -1,24 +1,12 @@
-import { and, eq } from 'drizzle-orm';
+import { and, eq, lt, sql } from 'drizzle-orm';
 import type { Database } from '../../db/client.js';
 import { outboundMessages } from '../../db/schema/index.js';
 
 type OutboundMessage = typeof outboundMessages.$inferSelect;
 
-const KEY_FRAGMENT = /#(?:k|k2|p2)=[^\s"'<>)]*/g;
-
-/** Defence in depth: whatever a caller passes, a capsule-key fragment is never persisted to the ledger. */
-export function scrubKeyFragments(value: unknown): unknown {
-  if (typeof value === 'string') return value.replace(KEY_FRAGMENT, '#[redacted]');
-  if (Array.isArray(value)) return value.map(scrubKeyFragments);
-  if (value && typeof value === 'object') {
-    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, scrubKeyFragments(v)]));
-  }
-  return value;
-}
-
 export async function recordQueued(
   db: Database,
-  input: { toRef: string; template: string; payload?: unknown },
+  input: { toRef: string; template: string },
 ): Promise<OutboundMessage> {
   const [row] = (await db
     .insert(outboundMessages)
@@ -26,7 +14,7 @@ export async function recordQueued(
       channel: 'email',
       toRef: input.toRef,
       template: input.template,
-      payload: scrubKeyFragments(input.payload),
+      // `payload` is deliberately never written: nothing reads it, and it held names, titles, links and addresses.
       state: 'queued',
     })
     .returning()) as [OutboundMessage];
@@ -60,4 +48,19 @@ export async function countBouncesForAddress(db: Database, toRef: string): Promi
     .from(outboundMessages)
     .where(and(eq(outboundMessages.toRef, toRef), eq(outboundMessages.state, 'bounced')));
   return rows.length;
+}
+
+/** How long a ledger row is kept. Delivery status and bounce counts only span this period. */
+export const OUTBOUND_RETENTION_DAYS = 90;
+
+/** Deletes rows older than the retention period. Nothing that delivers a capsule reads this table. */
+export async function deleteExpiredOutboundMessages(db: Database, now: Date): Promise<number> {
+  const cutoff = new Date(now.getTime() - OUTBOUND_RETENTION_DAYS * 24 * 60 * 60 * 1000);
+  const rows = await db.delete(outboundMessages).where(lt(outboundMessages.createdAt, cutoff)).returning({ id: outboundMessages.id });
+  return rows.length;
+}
+
+/** For account purge: every row addressed to this address, whatever its case. */
+export async function deleteOutboundMessagesTo(db: Database, address: string): Promise<void> {
+  await db.delete(outboundMessages).where(sql`lower(${outboundMessages.toRef}) = lower(${address})`);
 }

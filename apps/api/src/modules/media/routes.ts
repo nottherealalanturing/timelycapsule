@@ -38,7 +38,8 @@ export function mediaRouter(db: Database): Router {
     '/capsules/:id/media/tickets',
     requireCreationOpen,
     rateLimit({ windowMs: 15 * 60 * 1000, max: 60, keyFn: (r) => r.user?.id ?? (r.ip ?? 'unknown') }),
-    idempotency(db),
+    // A ticket that fails on the server records nothing (see `recordUploadTicket`), so the same key may run again.
+    idempotency(db, { releaseOnServerError: true }),
     validate({ params: CapsuleIdParamSchema, body: CreateMediaTicketRequestSchema }),
     async (req, res, next) => {
       try {

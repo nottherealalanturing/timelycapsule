@@ -47,8 +47,13 @@ describe('media-source.ts', () => {
     it('returns permission_denied and never launches the camera when permission is refused', async () => {
       requestCameraPermissionsAsync.mockResolvedValue({ granted: false });
       const result = await pickFromCamera();
-      expect(result).toEqual({ status: 'permission_denied' });
+      expect(result).toEqual({ status: 'permission_denied', canAskAgain: true });
       expect(launchCameraAsync).not.toHaveBeenCalled();
+    });
+
+    it('says when the system will not ask again', async () => {
+      requestCameraPermissionsAsync.mockResolvedValue({ granted: false, canAskAgain: false });
+      expect(await pickFromCamera()).toEqual({ status: 'permission_denied', canAskAgain: false });
     });
 
     it('returns cancelled when the user backs out of the camera without capturing anything', async () => {
@@ -111,7 +116,7 @@ describe('media-source.ts', () => {
     it('returns permission_denied and never opens the library when permission is refused', async () => {
       requestMediaLibraryPermissionsAsync.mockResolvedValue({ granted: false });
       const result = await pickFromLibrary();
-      expect(result).toEqual({ status: 'permission_denied' });
+      expect(result).toEqual({ status: 'permission_denied', canAskAgain: true });
       expect(launchImageLibraryAsync).not.toHaveBeenCalled();
     });
 

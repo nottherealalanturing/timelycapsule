@@ -18,6 +18,8 @@ import { downloadBytes } from '../binary-transfer';
 import { textToEnvelope } from '../letter-envelope';
 import { encloseMedia, randomIdempotencyKey } from '../media-upload';
 import type { PickedMedia } from '../media-source';
+import { releaseRecording } from '../recording-file';
+import { deleteRow, rowAfterFailure } from '../upload-rows';
 import { webOrigin } from '../recipient-links';
 import { clearGuestDraft, loadGuestDraft, saveGuestDraft, type GuestDraft } from './guest-draft-store';
 import { loadGuest, saveGuest, type GuestCapsule, type GuestSession } from './guest-store';
@@ -32,14 +34,30 @@ export type GuestPhase =
   /** Sealed: the link, rebuilt from what this phone holds. */
   | { status: 'sealed'; link: string };
 
+/** A file that did not go up. It stays listed, with the take or picked file kept, until it is added or removed. */
+export interface FailedAttachment {
+  id: number;
+  media: PickedMedia;
+  message: string;
+  retryable: boolean;
+  /** Set once the server has made a row for it. */
+  mediaId?: string;
+}
+
+/** Refusals that trying the same file again cannot change. */
+const FINAL_CODES = ['file_too_large', 'unsupported_media_type', 'quota_exceeded'];
+
 export interface GuestController {
   phase: GuestPhase;
+  failed: FailedAttachment[];
   busy: 'attaching' | 'sealing' | null;
   problem: string | null;
   setText: (text: string) => void;
   setUnlockAt: (at: Date) => void;
   attach: (media: PickedMedia) => Promise<void>;
   remove: (mediaId: string) => Promise<void>;
+  retryAttachment: (id: number) => Promise<void>;
+  removeFailed: (id: number) => Promise<void>;
   seal: () => Promise<void>;
   retry: () => void;
 }
@@ -63,11 +81,16 @@ const describe = (err: unknown, fallback: string): string => {
   return err.status >= 400 && err.status < 500 ? err.message : fallback;
 };
 
-export function useGuestCapsule(): GuestController {
+export function useGuestCapsule(
+  // With no way to ask, a file that cannot be cleaned is not sent.
+  confirmUnchanged: (name: string) => Promise<boolean> = async () => false,
+): GuestController {
   const [phase, setPhase] = useState<GuestPhase>({ status: 'loading' });
   const [busy, setBusy] = useState<GuestController['busy']>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
+  const [failed, setFailed] = useState<FailedAttachment[]>([]);
+  const nextFailedId = useRef(1);
   const sessionRef = useRef<GuestSession | null>(null);
   const draftRef = useRef<GuestDraft>(EMPTY);
 
@@ -145,19 +168,67 @@ export function useGuestCapsule(): GuestController {
     return data.filter((m) => m.status === 'ready').map((m) => withFileInfo(m, draftRef.current.files));
   }, []);
 
-  const attach = useCallback(
-    async (media: PickedMedia) => {
+  /** Deletes a file's row on the server, and what the draft remembers about it. */
+  const discard = useCallback(
+    async (session: GuestSession, mediaId: string) => {
+      await deleteRow(() => guestApi.media.delete(session.token, mediaId));
+      const files = { ...draftRef.current.files };
+      delete files[mediaId];
+      change({ ...draftRef.current, files });
+    },
+    [change],
+  );
+
+  /** True when the server holds this file complete; the list is then brought up to date. */
+  const finished = useCallback(
+    async (session: GuestSession, capsule: GuestCapsule, mediaId: string): Promise<boolean> => {
+      const row = await rowAfterFailure(() => guestApi.media.list(session.token, capsule.capsuleId), mediaId);
+      if (row?.status !== 'ready') return false;
+      show(draftRef.current, await listMedia(session, capsule));
+      return true;
+    },
+    [listMedia, show],
+  );
+
+  /** `finished`, for use while handling a failure: not being able to ask is not an answer. */
+  const finishedNow = useCallback(
+    async (mediaId: string): Promise<boolean> => {
+      const session = sessionRef.current;
+      return session?.capsule ? finished(session, session.capsule, mediaId).catch(() => false) : false;
+    },
+    [finished],
+  );
+
+  const upload = useCallback(
+    async (item: Pick<FailedAttachment, 'id' | 'media' | 'mediaId'>) => {
+      const { id, media } = item;
+      let { mediaId } = item;
+      const forget = () => setFailed((list) => list.filter((f) => f.id !== id));
+      const fail = (message: string, retryable = true) =>
+        setFailed((list) => [...list.filter((f) => f.id !== id), { id, media, mediaId, message, retryable }]);
       setBusy('attaching');
       setProblem(null);
+      let uploaded = false;
       try {
         const { session, capsule } = await ensureCapsule();
+        // A guest ticket cannot be resumed. A file the server did finish is kept; a half-sent row would stop the
+        // capsule being sealed, so it is removed before the file is sent again.
+        if (mediaId) {
+          if (await finished(session, capsule, mediaId)) {
+            releaseRecording(media);
+            forget();
+            return;
+          }
+          await discard(session, mediaId);
+          mediaId = undefined;
+        }
         const key = restoreGuestCapsuleKey(capsule.keyRecord, capsule.capsuleId);
         const used = (await listMedia(session, capsule)).reduce((sum, m) => sum + (m.sizeBytes ?? 0), 0);
         if (media.sizeBytes != null && used + media.sizeBytes + RAW_KEY_OVERHEAD > GUEST_STORAGE_ALLOWANCE_BYTES) {
-          setProblem('Without an account, files can total 5 MB. Choose something smaller.');
+          fail('Without an account, files can total 5 MB. Remove a file or choose something smaller.');
           return;
         }
-        await encloseMedia(
+        const enclosed = await encloseMedia(
           capsule.capsuleId,
           media,
           randomIdempotencyKey(),
@@ -166,17 +237,62 @@ export function useGuestCapsule(): GuestController {
             complete: (mediaId, input) => guestApi.media.complete(session.token, mediaId, input),
             encrypt: async (mediaId, bytes) => (await encryptAttachment(key, capsule.capsuleId, bytes, mediaId)).blob,
             describe: (mediaId, info) => change({ ...draftRef.current, files: { ...draftRef.current.files, [mediaId]: info } }),
+            confirmUnchanged,
           },
-          () => {},
+          (progress) => {
+            mediaId = progress.mediaId ?? mediaId;
+          },
         );
+        // Only a finished upload, or the sender cancelling, releases the take. After a failure it stays on the phone.
+        uploaded = true;
+        releaseRecording(media);
+        forget();
+        if (enclosed === null) return;
         show(draftRef.current, await listMedia(session, capsule));
       } catch (err) {
-        setProblem(describe(err, 'That file could not be added. Try again.'));
+        if (uploaded) setProblem(describe(err, 'The file was added, but the list could not be refreshed.'));
+        // Only the reply may have been lost.
+        else if (mediaId && (await finishedNow(mediaId))) {
+          releaseRecording(media);
+          forget();
+        } else fail(describe(err, 'That file could not be added. Try again.'), !(err instanceof ApiClientError && FINAL_CODES.includes(err.code)));
       } finally {
         setBusy(null);
       }
     },
-    [change, ensureCapsule, listMedia, show],
+    [change, confirmUnchanged, discard, ensureCapsule, finished, finishedNow, listMedia, show],
+  );
+
+  const attach = useCallback(
+    (media: PickedMedia) => upload({ id: nextFailedId.current++, media }),
+    [upload],
+  );
+
+  const retryAttachment = useCallback(
+    async (id: number) => {
+      const item = failed.find((f) => f.id === id);
+      if (item?.retryable) await upload(item);
+    },
+    [failed, upload],
+  );
+
+  const removeFailed = useCallback(
+    async (id: number) => {
+      const item = failed.find((f) => f.id === id);
+      if (!item) return;
+      setProblem(null);
+      const session = sessionRef.current;
+      try {
+        // A row left unfinished on the server would stop the capsule being sealed.
+        if (item.mediaId && session) await discard(session, item.mediaId);
+      } catch (err) {
+        setProblem(describe(err, 'That file could not be removed. Try again.'));
+        return;
+      }
+      releaseRecording(item.media);
+      setFailed((list) => list.filter((f) => f.id !== id));
+    },
+    [discard, failed],
   );
 
   const remove = useCallback(
@@ -185,16 +301,13 @@ export function useGuestCapsule(): GuestController {
       if (!session?.capsule) return;
       setProblem(null);
       try {
-        await guestApi.media.delete(session.token, mediaId);
-        const files = { ...draftRef.current.files };
-        delete files[mediaId];
-        change({ ...draftRef.current, files });
+        await discard(session, mediaId);
         show(draftRef.current, await listMedia(session, session.capsule));
       } catch (err) {
         setProblem(describe(err, 'That file could not be removed. Try again.'));
       }
     },
-    [change, listMedia, show],
+    [discard, listMedia, show],
   );
 
   const seal = useCallback(async () => {
@@ -207,11 +320,25 @@ export function useGuestCapsule(): GuestController {
       const { session } = made;
       let { capsule } = made;
       const key = restoreGuestCapsuleKey(capsule.keyRecord, capsule.capsuleId);
-      const media = (await guestApi.media.list(session.token, capsule.capsuleId)).data;
-      if (media.some((m) => m.status !== 'ready')) {
-        setProblem('A file is still uploading. Try again in a moment.');
+      const rows = (await guestApi.media.list(session.token, capsule.capsuleId)).data;
+      // A file shown as not added turned out to be complete: it would be sealed, so it has to be seen first.
+      const landed = failed.filter((f) => rows.some((m) => m.id === f.mediaId && m.status === 'ready'));
+      if (landed.length > 0) {
+        show(draftRef.current, await listMedia(session, capsule));
+        landed.forEach((f) => releaseRecording(f.media));
+        setFailed((list) => list.filter((f) => !landed.some((l) => l.id === f.id)));
+        setProblem('A file had finished uploading after all. Check the list, then seal again.');
         return;
       }
+      // Unfinished rows would stop the seal for good: this screen never lists them, so they are removed here.
+      const unfinished = rows.filter((m) => m.status !== 'ready');
+      for (const row of unfinished) await discard(session, row.id);
+      // Ones shown as not added were already said to be left out. Any other is news to the sender.
+      if (unfinished.some((row) => !failed.some((f) => f.mediaId === row.id))) {
+        setProblem('A file never finished uploading, so it was removed. Add it again if you want it, then seal.');
+        return;
+      }
+      const media = rows.filter((m) => m.status === 'ready');
       const written = await buildSealedLetter(
         key,
         capsule.capsuleId,
@@ -239,16 +366,19 @@ export function useGuestCapsule(): GuestController {
     } finally {
       setBusy(null);
     }
-  }, [ensureCapsule]);
+  }, [discard, ensureCapsule, failed, listMedia, show]);
 
   return {
     phase,
     busy,
     problem,
+    failed,
     setText: (text) => change({ ...draftRef.current, text }),
     setUnlockAt: (at) => change({ ...draftRef.current, unlockAt: at.toISOString() }),
     attach,
     remove,
+    retryAttachment,
+    removeFailed,
     seal,
     retry: () => {
       setPhase({ status: 'loading' });

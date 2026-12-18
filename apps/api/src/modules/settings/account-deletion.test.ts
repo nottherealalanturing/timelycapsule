@@ -488,3 +488,19 @@ describe('repeated requests', () => {
     expect(jobs.map((j) => j.state).sort()).toEqual(['cancelled', 'pending']);
   });
 });
+
+describe('the record of mail sent to a purged account', () => {
+  it('is deleted with the account, and mail to other people is kept', async () => {
+    const a = await buildAccount();
+    const other = `bystander-${randomUUID()}@example.com`;
+    await db.insert(outboundMessages).values([
+      { channel: 'email', toRef: a.owner.email, template: 'opened-notice' },
+      { channel: 'email', toRef: other, template: 'capsule-unlocked' },
+    ]);
+    await requestAccountDeletion(db, a.owner.userId, { password: PASSWORD }, systemClock);
+    expect(await purgeAccount(db, a.owner.userId, afterGrace())).toBe('purged');
+    expect(await db.select().from(outboundMessages).where(eq(outboundMessages.toRef, a.owner.email))).toHaveLength(0);
+    expect(await db.select().from(outboundMessages).where(eq(outboundMessages.toRef, other))).toHaveLength(1);
+    await db.delete(outboundMessages).where(eq(outboundMessages.toRef, other));
+  });
+});

@@ -21,17 +21,17 @@ import { VerifyEmail } from './templates/VerifyEmail.js';
 /** Best-effort — swallows send failures so auth flows never fail just because email delivery did. */
 async function sendTemplated(
   db: Database,
-  input: { to: string; template: string; subject: string; node: ReactNode; payload?: unknown },
+  input: { to: string; template: string; subject: string; node: ReactNode },
 ): Promise<void> {
   const [html, text] = await Promise.all([render(input.node), render(input.node, { plainText: true })]);
-  const row = await recordQueued(db, { toRef: input.to, template: input.template, payload: input.payload });
+  const row = await recordQueued(db, { toRef: input.to, template: input.template });
 
   try {
     const { providerId } = await getEmailAdapter().send({ to: input.to, subject: input.subject, html, text });
     await markSent(db, row.id, providerId);
   } catch (err) {
     await markFailed(db, row.id, (row.attempts ?? 0) + 1);
-    logger.error({ event: 'email_send_failed', template: input.template, to: input.to, err }, 'Email send failed');
+    logger.error({ event: 'email_send_failed', template: input.template, messageId: row.id, err }, 'Email send failed');
   }
 }
 
@@ -45,10 +45,10 @@ async function sendTemplated(
  */
 async function sendTemplatedOrThrow(
   db: Database,
-  input: { to: string; template: string; subject: string; node: ReactNode; payload?: unknown },
+  input: { to: string; template: string; subject: string; node: ReactNode },
 ): Promise<void> {
   const [html, text] = await Promise.all([render(input.node), render(input.node, { plainText: true })]);
-  const row = await recordQueued(db, { toRef: input.to, template: input.template, payload: input.payload });
+  const row = await recordQueued(db, { toRef: input.to, template: input.template });
   try {
     const { providerId } = await getEmailAdapter().send({ to: input.to, subject: input.subject, html, text });
     await markSent(db, row.id, providerId);
@@ -109,7 +109,6 @@ export async function sendSomethingWaiting(db: Database, to: string, input: { se
     template: 'something-waiting',
     subject: `${input.senderName} sealed something for you`,
     node: SomethingWaiting(input),
-    payload: input,
   });
 }
 
@@ -128,7 +127,6 @@ export async function sendCapsuleUnlocked(db: Database, to: string, input: { sen
     template: 'capsule-unlocked',
     subject: 'Your capsule is open',
     node: CapsuleUnlocked(input),
-    payload: input,
   });
 }
 
@@ -138,19 +136,10 @@ export async function sendPreUnlockReminder(db: Database, to: string, input: Pre
     template: 'pre-unlock-reminder',
     subject: input.audience === 'owner' ? 'Your words arrive soon' : 'Almost time',
     node: PreUnlockReminder(input),
-    payload: input,
   });
 }
 
-/**
- * The 30d/7d notice before a capsule's enclosures are released (M4).
- *
- * `payload` is persisted to the `outbound_messages` ledger by
- * `sendTemplatedOrThrow`, which is exactly why this template's props carry
- * no capsule content: anything passed here is written to the database a
- * second time. M3 fixed this same class of leak for replies; the rule holds
- * for every template added after it.
- */
+/** The 30d/7d notice before a capsule's enclosures are released (M4). */
 export async function sendMediaReleaseWarning(
   db: Database,
   to: string,
@@ -161,7 +150,6 @@ export async function sendMediaReleaseWarning(
     template: 'media-release-warning',
     subject: input.daysUntilRelease <= 7 ? 'Enclosures released next week' : 'Enclosures released next month',
     node: MediaReleaseWarning(input),
-    payload: input,
   });
 }
 
@@ -175,7 +163,6 @@ export async function sendOpenedNotice(
     template: 'opened-notice',
     subject: `${input.recipientName} opened your capsule`,
     node: OpenedNotice(input),
-    payload: input,
   });
 }
 
@@ -194,8 +181,6 @@ export async function sendReplyReceived(
     template: 'reply-received',
     subject: `${input.recipientName} replied to your capsule`,
     node: ReplyReceived(input),
-    // Safe to persist in full only because there is no reply content in it.
-    payload: input,
   });
 }
 
@@ -210,6 +195,5 @@ export async function sendBounceAlert(
     template: 'bounce-alert',
     subject: 'A recipient couldn’t be reached',
     node: BounceAlert(input),
-    payload: input,
   });
 }

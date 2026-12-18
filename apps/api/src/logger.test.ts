@@ -1,10 +1,11 @@
+import { DrizzleQueryError } from 'drizzle-orm/errors';
 import { Writable } from 'node:stream';
 import express from 'express';
 import { pinoHttp } from 'pino-http';
 import pino from 'pino';
 import request from 'supertest';
 import { describe, expect, it } from 'vitest';
-import { LOG_REDACT_OPTIONS, redactRequestForLog, safeErrSerializer } from './logger.js';
+import { LOG_REDACT_OPTIONS, redactRequestForLog, safeErrSerializer, safeErrorText } from './logger.js';
 
 /**
  * Runtime proof, not a config-shape assertion — a real request, through the
@@ -98,5 +99,24 @@ describe('nothing secret reaches the logs', () => {
     const err = new Error('send failed for https://x/c/TOKENAAA%23k%3DKEYBBB and /o/TOKENAAA#p2=PASSCCC');
     const text = JSON.stringify(safeErrSerializer(err));
     for (const secret of secrets) expect(text).not.toContain(secret);
+  });
+
+  it('cuts a blocked address from the request path, encoded or not', () => {
+    for (const url of ['/v1/blocks/some.one%40example.com', '/v1/blocks/some.one@example.com']) {
+      const text = JSON.stringify(redactRequestForLog({ method: 'DELETE', url, params: { email: 'some.one@example.com' } }));
+      expect(text).not.toContain('some.one');
+    }
+  });
+
+  it('cuts addresses from every string a provider error carries', () => {
+    const err = Object.assign(new Error('Invalid to: some.one+x@example.co.uk'), { response: { to: ['some.one@example.com'] } });
+    expect(JSON.stringify(safeErrSerializer(err))).not.toContain('some.one');
+    expect(safeErrorText(err)).toBe('Invalid to: [email]');
+    expect(safeErrorText('rejected a%40example.com')).toBe('rejected [email]');
+  });
+
+  it('stores no query parameters of a failed database statement', () => {
+    const err = new DrizzleQueryError('select $1', ['some.one@example.com'], new Error('x'));
+    expect(safeErrorText(err)).not.toContain('some.one');
   });
 });

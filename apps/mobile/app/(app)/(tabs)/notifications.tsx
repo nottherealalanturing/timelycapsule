@@ -1,6 +1,7 @@
 import { useRouter } from 'expo-router';
 import { useCallback } from 'react';
 import { FlatList, StyleSheet, Text, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { EmptyState } from '../../../src/components/empty-state';
 import { ErrorState } from '../../../src/components/error-state';
 import { LoadingState } from '../../../src/components/loading-state';
@@ -17,6 +18,7 @@ import { useNotifications } from '../../../src/lib/use-notifications';
  * refetches on focus, on a timer, or via pull-to-refresh.
  */
 export default function NotificationsTab() {
+  const insets = useSafeAreaInsets();
   const { state, retry, loadMore } = useNotifications();
   const router = useRouter();
 
@@ -29,7 +31,7 @@ export default function NotificationsTab() {
 
   return (
     <View style={styles.container}>
-      <Text style={styles.title} accessibilityRole="header">
+      <Text style={[styles.title, { paddingTop: insets.top + space[6] }]} accessibilityRole="header">
         Notifications
       </Text>
 

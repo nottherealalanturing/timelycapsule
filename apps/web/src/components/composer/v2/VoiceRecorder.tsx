@@ -2,6 +2,12 @@
 
 import { Button, Hallmark } from '@tc/ui-web';
 import { useEffect, useRef, useState } from 'react';
+import {
+  formatOfRecorded,
+  pickRecordingFormat,
+  recordingFileName,
+  type RecordingFormat,
+} from '../../../lib/v2/recording-format';
 
 /**
  * Recording, as something you decide to keep.
@@ -22,6 +28,9 @@ function elapsedReading(ms: number): string {
   const total = Math.floor(ms / 1000);
   return `${String(Math.floor(total / 60)).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`;
 }
+
+const UNSUPPORTED_FORMAT =
+  "This browser can't record audio in a format TimelyCapsule can keep. Try another browser, or attach an audio file instead.";
 
 export function VoiceRecorder({ onAccept, onCancel }: { onAccept: (file: File) => void; onCancel: () => void }) {
   const [stage, setStage] = useState<RecorderStage>('idle');
@@ -56,7 +65,28 @@ export function VoiceRecorder({ onAccept, onCancel }: { onAccept: (file: File) =
     setError(null);
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const recorder = new MediaRecorder(stream);
+      // Ask the browser for the most widely playable format it can record. If it names none of ours it records in its
+      // own default, and what that really is is read back below and checked before anything is labelled.
+      const preferred = pickRecordingFormat(
+        typeof MediaRecorder.isTypeSupported === 'function' ? (type) => MediaRecorder.isTypeSupported(type) : undefined,
+      );
+      let recorder: MediaRecorder;
+      try {
+        recorder = new MediaRecorder(stream, preferred ? { mimeType: preferred.mime } : undefined);
+      } catch {
+        stream.getTracks().forEach((t) => t.stop());
+        setError(UNSUPPORTED_FORMAT);
+        setStage('idle');
+        return;
+      }
+      const recorded: RecordingFormat | null = formatOfRecorded(recorder.mimeType) ?? preferred;
+      if (!recorded) {
+        // Recording is possible but in a format the API does not accept, and calling it something else would be a lie.
+        stream.getTracks().forEach((t) => t.stop());
+        setError(UNSUPPORTED_FORMAT);
+        setStage('idle');
+        return;
+      }
       chunksRef.current = [];
       recorder.ondataavailable = (e) => chunksRef.current.push(e.data);
       recorder.onstop = () => {
@@ -65,8 +95,10 @@ export function VoiceRecorder({ onAccept, onCancel }: { onAccept: (file: File) =
         // real duration on a long take, so it is named rather than hidden in
         // the gap between pressing stop and something appearing.
         setStage('preparing');
-        const blob = new Blob(chunksRef.current, { type: 'audio/webm' });
-        const file = new File([blob], `voice-recording-${Date.now()}.webm`, { type: 'audio/webm' });
+        // Labelled with what was recorded: the recorder's own final type if it names one of ours, else what was asked for.
+        const format = formatOfRecorded(recorder.mimeType) ?? recorded;
+        const blob = new Blob(chunksRef.current, { type: format.mime });
+        const file = new File([blob], recordingFileName(format, Date.now()), { type: format.mime });
         const url = URL.createObjectURL(blob);
         if (takeUrlRef.current) URL.revokeObjectURL(takeUrlRef.current);
         takeUrlRef.current = url;

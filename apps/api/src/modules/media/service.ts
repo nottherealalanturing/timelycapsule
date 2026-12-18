@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { CompleteMediaRequest, CreateMediaTicketRequest, MediaItem, MediaViewResponse, PatchMediaRequest } from '@tc/contracts';
 import { eq, sql } from 'drizzle-orm';
 import type { Database } from '../../db/client.js';
-import { audit } from '../../db/audit.js';
+import { audit, type AuditEventInput } from '../../db/audit.js';
 import { ApiError } from '../../lib/errors.js';
 import { capsules, mediaItems } from '../../db/schema/index.js';
 import {
@@ -67,6 +67,48 @@ export async function adjustCapsuleSizeBytes(db: Database, capsuleId: string, de
 }
 
 /**
+ * Records a new upload and its audit event together, so a failed request leaves no row behind: that is what lets
+ * the ticket route free its Idempotency-Key on a server error.
+ */
+export async function recordUploadTicket(
+  db: Database,
+  values: typeof mediaItems.$inferInsert & { storageKey: string },
+  uploadId: string,
+  event: AuditEventInput,
+): Promise<void> {
+  try {
+    await db.transaction(async (tx) => {
+      await tx.insert(mediaItems).values(values);
+      await audit(tx as unknown as Database, event);
+    });
+  } catch (err) {
+    // Best effort: an upload no row points at can never be used.
+    await getStorageAdapter().abortMultipartUpload(values.storageKey, uploadId).catch(() => {});
+    throw err;
+  }
+}
+
+/**
+ * Removes one enclosure's bytes, then its row. Callers have already checked that the capsule is still a draft.
+ * An unfinished upload is aborted, and its object deleted too: storage may hold it if the completion was never
+ * recorded. Both succeed when there is nothing left, so a removal can always be repeated. Returns the row that
+ * was deleted, or undefined if another request got there first.
+ */
+export async function removeMediaRow(db: Database, row: MediaRow): Promise<MediaRow | undefined> {
+  const adapter = getStorageAdapter();
+  if (row.storageKey) {
+    const uploadId = (row.encMeta as { uploadId?: string } | null)?.uploadId;
+    if (row.status === 'uploading' && uploadId) {
+      await adapter.abortMultipartUpload(row.storageKey, uploadId);
+    }
+    await adapter.deleteObject(row.storageKey);
+  }
+  // The deleted row, not the one read earlier, says whether an upload finished meanwhile and was counted.
+  const [gone] = await db.delete(mediaItems).where(eq(mediaItems.id, row.id)).returning();
+  return gone;
+}
+
+/**
  * Not in the original T-10 ticket text or 03-ARCHITECTURE.md §14's route
  * list — added when T-11's composer needed a way to show a capsule's
  * already-uploaded media (for reorder/captions/delete and to survive a
@@ -103,30 +145,26 @@ export async function createMediaTicket(
 
   const created = await getStorageAdapter().createMultipartUpload(storageKey, partCount);
 
-  await db.insert(mediaItems).values({
-    id: mediaId,
-    capsuleId,
-    uploaderId: ownerId,
-    kind,
-    storageKey,
-    originalName: input.name,
-    mime: input.mime,
-    sizeBytes: input.sizeBytes,
-    position: input.position ?? maxPosition + 1,
-    status: 'uploading',
-    // Temporary home for the multipart uploadId until `complete` finalizes
-    // this row's real encMeta (client-computed IVs/chunking, 06 §A).
-    encMeta: { uploadId: created.uploadId },
-  });
-
-  await audit(db, {
-    actorType: 'user',
-    actorId: ownerId,
-    action: 'media.ticket_created',
-    subjectType: 'capsule',
-    subjectId: capsuleId,
-    metadata: { mediaId },
-  });
+  await recordUploadTicket(
+    db,
+    {
+      id: mediaId,
+      capsuleId,
+      uploaderId: ownerId,
+      kind,
+      storageKey,
+      originalName: input.name,
+      mime: input.mime,
+      sizeBytes: input.sizeBytes,
+      position: input.position ?? maxPosition + 1,
+      status: 'uploading',
+      // Temporary home for the multipart uploadId until `complete` finalizes
+      // this row's real encMeta (client-computed IVs/chunking, 06 §A).
+      encMeta: { uploadId: created.uploadId },
+    },
+    created.uploadId,
+    { actorType: 'user', actorId: ownerId, action: 'media.ticket_created', subjectType: 'capsule', subjectId: capsuleId, metadata: { mediaId } },
+  );
 
   return { mediaId, uploadId: created.uploadId, parts: created.parts };
 }
@@ -237,22 +275,9 @@ export async function deleteMedia(db: Database, ownerId: string, mediaId: string
   assertCanPatch(capsule);
   const capsuleId = capsule.id;
 
-  const adapter = getStorageAdapter();
-  if (row.storageKey) {
-    if (row.status === 'uploading') {
-      const uploadId = (row.encMeta as { uploadId?: string } | null)?.uploadId;
-      if (uploadId) {
-        await adapter.abortMultipartUpload(row.storageKey, uploadId);
-      }
-    } else {
-      await adapter.deleteObject(row.storageKey);
-    }
-  }
-
-  await db.delete(mediaItems).where(eq(mediaItems.id, mediaId));
-
-  if (row.status === 'ready' && row.sizeBytes) {
-    await adjustCapsuleSizeBytes(db, capsuleId, -row.sizeBytes);
+  const gone = await removeMediaRow(db, row);
+  if (gone?.status === 'ready' && gone.sizeBytes) {
+    await adjustCapsuleSizeBytes(db, capsuleId, -gone.sizeBytes);
   }
 
   await audit(db, {

@@ -17,8 +17,11 @@ function hashBody(body: unknown): string {
  * userId comes from `req.user?.id` once auth middleware (T-04) populates
  * it; until then every row is anonymous (see schema/system.ts comment on
  * the uniqueness caveat this implies).
+ *
+ * `releaseOnServerError` forgets the key when the answer is a 5xx instead of replaying that answer for ever. Only
+ * for a route whose failed request leaves nothing behind; elsewhere a 5xx says nothing about what was done.
  */
-export function idempotency(db: Database) {
+export function idempotency(db: Database, options: { releaseOnServerError?: boolean } = {}) {
   return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     const key = req.header('Idempotency-Key');
     if (!key) {
@@ -87,6 +90,15 @@ export function idempotency(db: Database) {
 
     const originalJson = res.json.bind(res);
     res.json = ((body: unknown) => {
+      if (row && options.releaseOnServerError && res.statusCode >= 500) {
+        // Freed before the answer is sent, so a retry that follows at once does not find it "in progress".
+        void db
+          .delete(idempotencyKeys)
+          .where(eq(idempotencyKeys.id, row.id))
+          .catch(() => {})
+          .then(() => originalJson(body));
+        return res;
+      }
       if (row) {
         void db
           .update(idempotencyKeys)

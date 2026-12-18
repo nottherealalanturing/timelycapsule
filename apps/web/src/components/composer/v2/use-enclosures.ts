@@ -3,6 +3,7 @@
 import type { MediaItem } from '@tc/contracts';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
+import { sanitizeMedia } from '@tc/media-sanitize';
 import { mediaApi } from '../../../lib/api-client';
 import type { CapsuleDraft } from '../../../lib/use-capsule-draft';
 import { neutralMime, NEUTRAL_NAME, withFileInfo } from '../../../lib/v2/letter';
@@ -21,6 +22,8 @@ export interface EnclosureController {
   onRemovePending: (id: string) => void;
   /** Tries a stopped enclosure again, without asking for the file back. */
   onRetryPending: (id: string) => void;
+  /** Sends a held file exactly as it is, on the writer's say-so. Cancelling is `onRemovePending`. */
+  onAttachUnchanged: (id: string) => void;
   onCaption: (item: MediaItem, caption: string) => void;
   onReorder: (item: MediaItem, direction: -1 | 1) => void;
 }
@@ -35,6 +38,7 @@ export function noEnclosures(): EnclosureController {
     onRemoveMedia: () => {},
     onRemovePending: () => {},
     onRetryPending: () => {},
+    onAttachUnchanged: () => {},
     onCaption: () => {},
     onReorder: () => {},
   };
@@ -100,7 +104,7 @@ export function useEnclosures(capsuleId: string, draft: CapsuleDraft): Enclosure
     setPending((prev) => prev.map((p) => (p.id === id ? { ...p, ...patch } : p)));
   }
 
-  async function enclose(file: File, existingId?: string) {
+  async function enclose(file: File, existingId?: string, unchanged = false) {
     const id = existingId ?? `${file.name}-${crypto.randomUUID()}`;
     if (existingId) {
       update(id, { stage: 'encrypting', partsDone: 0, partsTotal: 1, error: undefined });
@@ -115,6 +119,11 @@ export function useEnclosures(capsuleId: string, draft: CapsuleDraft): Enclosure
       // The slowest step for a large file, and the one that used to report
       // nothing at all — the row simply sat at `0 of 1` until it finished.
       const bytes = new Uint8Array(await file.arrayBuffer());
+      // Location and device details come out of photos and videos before a ticket exists or anything is sent.
+      if (sanitizeMedia(bytes, file.type).status === 'unsupported' && !unchanged) {
+        update(id, { stage: 'held' });
+        return;
+      }
       // The ticket comes first: the server's id for the file is bound into its encryption. It is told only the
       // broad kind of file; the real name and type go inside the letter.
       const ticket = await mediaApi.createTicket(capsuleId, {
@@ -201,6 +210,12 @@ export function useEnclosures(capsuleId: string, draft: CapsuleDraft): Enclosure
           });
       }
     },
+    onAttachUnchanged: (id) => {
+      const item = pending.find((p) => p.id === id);
+      if (!item?.file) return;
+      update(id, { unchanged: true });
+      void enclose(item.file, id, true);
+    },
     onRetryPending: (id) => {
       const item = pending.find((p) => p.id === id);
       if (!item?.file) return;
@@ -210,7 +225,7 @@ export function useEnclosures(capsuleId: string, draft: CapsuleDraft): Enclosure
       if (item.mediaId) {
         void mediaApi.delete(item.mediaId).then(refresh).catch(() => {});
       }
-      void enclose(item.file, id);
+      void enclose(item.file, id, item.unchanged);
     },
     // A note is content, so it is kept inside the letter rather than on the server.
     onCaption: (item, caption) => {

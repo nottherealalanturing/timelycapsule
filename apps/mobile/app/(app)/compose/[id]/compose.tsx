@@ -1,17 +1,20 @@
 import type { MediaItem } from '@tc/contracts';
+import { ATTACHMENT_METADATA_NOTICE } from '@tc/media-sanitize';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { KeyboardAvoidingView, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ErrorState } from '../../../../src/components/error-state';
 import { LoadingState } from '../../../../src/components/loading-state';
 import { MediaSourceSheet } from '../../../../src/components/media-source-sheet';
+import { PermissionNotice, type DeniedPermission } from '../../../../src/components/permission-notice';
 import { VoiceRecorder } from '../../../../src/components/voice-recorder';
 import { envelopeToText } from '../../../../src/lib/letter-envelope';
 import { withFileInfo } from '../../../../src/lib/v2/letter';
 import { formatMediaSize, pickForSource, type MediaSourceKind, type PickedMedia } from '../../../../src/lib/media-source';
 import { colors, fontSize, fontWeight, radius, space } from '../../../../src/lib/tokens';
 import { useCapsuleCompose, type AutosaveStatus } from '../../../../src/lib/use-capsule-compose';
+import { confirmAttachUnchanged } from '../../../../src/lib/confirm-unchanged';
 import { useMediaEnclosures, type PendingEnclosure } from '../../../../src/lib/use-media-enclosures';
 
 /**
@@ -71,7 +74,7 @@ export default function ComposeScreen() {
 
   const [sheetVisible, setSheetVisible] = useState(false);
   const [voiceRecorderOpen, setVoiceRecorderOpen] = useState(false);
-  const [mediaMessage, setMediaMessage] = useState<string | null>(null);
+  const [denied, setDenied] = useState<DeniedPermission | null>(null);
   const {
     items: attachedMedia,
     pending: pendingMedia,
@@ -79,12 +82,12 @@ export default function ComposeScreen() {
     retry: retryPending,
     removePending,
     removeItem,
-  } = useMediaEnclosures(id, state.status === 'ready' ? { encrypt: encryptForCapsule, describe: setFile } : null);
+  } = useMediaEnclosures(id, state.status === 'ready' ? { encrypt: encryptForCapsule, describe: setFile, confirmUnchanged: confirmAttachUnchanged } : null);
 
   const handleSelectSource = useCallback(
     async (source: MediaSourceKind) => {
       setSheetVisible(false);
-      setMediaMessage(null);
+      setDenied(null);
       // Voice has no one-shot picker call to await — it opens the recorder,
       // which reports back via its own onAccept once the writer explicitly
       // decides to keep a take (see voice-recorder.tsx's header comment).
@@ -95,13 +98,9 @@ export default function ComposeScreen() {
       const result = await pickForSource(source);
       if (result.status === 'picked') {
         for (const media of result.media) enclose(media);
-      } else if (result.status === 'permission_denied') {
-        // Only 'camera' and 'library' ever actually produce this status —
-        // pickFile() needs no runtime permission (see media-source.ts) — but
-        // the message stays exhaustive over MediaSourceKind rather than
-        // assuming that never changes.
-        const deniedLabel = source === 'camera' ? 'Camera' : source === 'library' ? 'Photo library' : 'File';
-        setMediaMessage(`${deniedLabel} access was not granted. You can allow it in Settings.`);
+      } else if (result.status === 'permission_denied' && source !== 'file') {
+        // Only the camera and the library ask for permission (see media-source.ts).
+        setDenied({ source, canAskAgain: result.canAskAgain });
       }
       // 'cancelled': the user backed out of the native picker — nothing to do.
     },
@@ -203,7 +202,8 @@ export default function ComposeScreen() {
       )}
 
       {state.status === 'ready' ? (
-        <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+        // Android draws edge-to-edge and no longer resizes the window for the keyboard, so it needs this too.
+        <KeyboardAvoidingView style={styles.flex} behavior="padding">
           <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
             <Hallmark addressee={addressee} opensAt={opensAt} />
 
@@ -222,7 +222,7 @@ export default function ComposeScreen() {
             <PendingMediaSection
               items={attachedMedia.map((item) => withFileInfo(item, state.files))}
               pending={pendingMedia}
-              message={mediaMessage}
+              denied={denied}
               onEnclose={() => setSheetVisible(true)}
               onRemoveItem={removeItem}
               onRemovePending={removePending}
@@ -269,7 +269,7 @@ export default function ComposeScreen() {
 function PendingMediaSection({
   items,
   pending,
-  message,
+  denied,
   onEnclose,
   onRemoveItem,
   onRemovePending,
@@ -277,7 +277,7 @@ function PendingMediaSection({
 }: {
   items: MediaItem[];
   pending: PendingEnclosure[];
-  message: string | null;
+  denied: DeniedPermission | null;
   onEnclose: () => void;
   onRemoveItem: (item: MediaItem) => void;
   onRemovePending: (id: number) => void;
@@ -337,11 +337,9 @@ function PendingMediaSection({
         </View>
       ) : null}
 
-      {message ? (
-        <Text style={styles.errorText} accessibilityRole="alert">
-          {message}
-        </Text>
-      ) : null}
+      <Text style={styles.enclosureSize}>{ATTACHMENT_METADATA_NOTICE}</Text>
+
+      <PermissionNotice denied={denied} />
 
       <Pressable onPress={onEnclose} accessibilityRole="button" accessibilityLabel="Enclose something" style={styles.encloseButton}>
         <Text style={styles.encloseButtonLabel}>+ Enclose something</Text>

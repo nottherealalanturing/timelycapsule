@@ -3,13 +3,13 @@
  * secret. A record is only removed when the person chooses to accept what the server holds.
  */
 import type { DraftPin } from '@tc/crypto/v2';
-import * as SecureStore from 'expo-secure-store';
+import { deleteSecret, getSecret, setSecret } from '../secure-storage';
 
 const key = (capsuleId: string) => `tc2_pin_${capsuleId}`;
 
 export async function loadPin(capsuleId: string): Promise<DraftPin | null> {
   try {
-    const value = JSON.parse((await SecureStore.getItemAsync(key(capsuleId))) ?? 'null') as DraftPin | null;
+    const value = JSON.parse((await getSecret(key(capsuleId))) ?? 'null') as DraftPin | null;
     return value && value.capsuleId === capsuleId && Number.isSafeInteger(value.revision) && typeof value.hash === 'string' ? value : null;
   } catch {
     return null;
@@ -20,7 +20,7 @@ export async function loadPin(capsuleId: string): Promise<DraftPin | null> {
 export async function savePin(pin: DraftPin): Promise<void> {
   const current = await loadPin(pin.capsuleId);
   if (current && current.revision > pin.revision) return;
-  await SecureStore.setItemAsync(key(pin.capsuleId), JSON.stringify(pin));
+  await setSecret(key(pin.capsuleId), JSON.stringify(pin));
 }
 
-export const forgetPin = (capsuleId: string): Promise<void> => SecureStore.deleteItemAsync(key(capsuleId));
+export const forgetPin = (capsuleId: string): Promise<void> => deleteSecret(key(capsuleId));

@@ -5,6 +5,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 const store = new Map<string, string>();
 const getItem = vi.fn();
 vi.mock('expo-secure-store', () => ({
+  WHEN_UNLOCKED_THIS_DEVICE_ONLY: 6,
   getItemAsync: (key: string) => getItem(key),
   setItemAsync: async (key: string, value: string) => void store.set(key, value),
   deleteItemAsync: async (key: string) => void store.delete(key),

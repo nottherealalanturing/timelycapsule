@@ -3,6 +3,7 @@ import TestRenderer from 'react-test-renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const alertFn = vi.fn();
+vi.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }) }));
 vi.mock('react-native', () => ({
   ActivityIndicator: 'ActivityIndicator',
   Alert: { alert: (...args: unknown[]) => alertFn(...args) },
@@ -15,6 +16,7 @@ vi.mock('react-native', () => ({
 const device = new Map<string, string>();
 const getItem = vi.fn();
 vi.mock('expo-secure-store', () => ({
+  WHEN_UNLOCKED_THIS_DEVICE_ONLY: 6,
   getItemAsync: (key: string) => getItem(key),
   setItemAsync: async (key: string, value: string) => void device.set(key, value),
   deleteItemAsync: async (key: string) => void device.delete(key),

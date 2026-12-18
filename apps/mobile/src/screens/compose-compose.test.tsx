@@ -8,7 +8,11 @@ import { makeOwnerKeys, wrappedKey, writtenLetter } from '../test-support/v2';
 import { MediaSourceSheet } from '../components/media-source-sheet';
 import { VoiceRecorder } from '../components/voice-recorder';
 
+// The stand-in file bytes are not a real picture, so the uploader asks; these cases say yes.
+vi.mock('../lib/confirm-unchanged', () => ({ confirmAttachUnchanged: async () => true }));
+const openSettings = vi.fn(async () => {});
 vi.mock('react-native', () => ({
+  Linking: { openSettings: () => openSettings() },
   View: 'View',
   Text: 'Text',
   Pressable: 'Pressable',
@@ -25,6 +29,7 @@ const push = vi.fn();
 let routeId = '11111111-1111-1111-1111-111111111111';
 const router = { back, push };
 vi.mock('expo-secure-store', () => ({
+  WHEN_UNLOCKED_THIS_DEVICE_ONLY: 6,
   getItemAsync: async () => null,
   setItemAsync: async () => {},
   deleteItemAsync: async () => {},
@@ -345,6 +350,22 @@ afterEach(() => {
 });
 
 describe('ComposeScreen', () => {
+  describe('keyboard', () => {
+    it('makes room for the keyboard on Android, around the scrolling letter only', async () => {
+      const { ownerKeyWrap } = await wrappedKey(mockKeys!, routeId);
+      get.mockResolvedValueOnce({ capsule: capsuleFixture({ ownerKeyWrap }) });
+      const instance = await renderScreen();
+      await flush();
+
+      const frame = instance.root.findByType('KeyboardAvoidingView' as never);
+      // Without a behaviour the edge-to-edge window leaves the lower lines under the keyboard.
+      expect(frame.props.behavior).toBe('padding');
+      expect(frame.findByType('ScrollView' as never).findByType('TextInput' as never).props.multiline).toBe(true);
+      // Back stays above the frame, so it does not move with the keyboard.
+      expect(frame.findAll((node) => node.props.accessibilityLabel === 'Back')).toHaveLength(0);
+    });
+  });
+
   describe('loading and error states', () => {
     it('shows a loading state while the capsule is being fetched', async () => {
       get.mockReturnValue(new Promise(() => {}));
@@ -642,7 +663,7 @@ describe('ComposeScreen', () => {
 
     it('shows a permission-denied message naming the specific source, and adds nothing to the pending list', async () => {
       get.mockResolvedValue({ capsule: capsuleFixture({ type: 'self' }) });
-      pickForSourceFn.mockResolvedValue({ status: 'permission_denied' });
+      pickForSourceFn.mockResolvedValue({ status: 'permission_denied', canAskAgain: true });
       const instance = await renderScreen();
       await flush();
 
@@ -652,7 +673,25 @@ describe('ComposeScreen', () => {
         await vi.advanceTimersByTimeAsync(0);
       });
 
-      expect(texts(instance).join(' ')).toContain('Photo library access was not granted. You can allow it in Settings.');
+      expect(texts(instance).join(' ')).toContain('TimelyCapsule needs photo library access');
+      expect(instance.root.findAllByProps({ accessibilityLabel: 'Open Settings' })).toHaveLength(0);
+    });
+
+    it('offers Settings once the camera can no longer be asked for', async () => {
+      get.mockResolvedValue({ capsule: capsuleFixture({ type: 'self' }) });
+      pickForSourceFn.mockResolvedValue({ status: 'permission_denied', canAskAgain: false });
+      const instance = await renderScreen();
+      await flush();
+
+      act(() => instance.root.findByProps({ accessibilityLabel: 'Enclose something' }).props.onPress());
+      await act(async () => {
+        instance.root.findByType(MediaSourceSheet).props.onSelect('camera');
+        await vi.advanceTimersByTimeAsync(0);
+      });
+
+      expect(texts(instance).join(' ')).toContain('Camera access is turned off.');
+      act(() => instance.root.findByProps({ accessibilityLabel: 'Open Settings' }).props.onPress());
+      expect(openSettings).toHaveBeenCalledTimes(1);
     });
 
     it('a cancelled pick leaves the pending list and any message untouched', async () => {

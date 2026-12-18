@@ -1,4 +1,5 @@
 import { Slot } from 'expo-router';
+import { StatusBar } from 'expo-status-bar';
 import { AuthProvider } from '../src/lib/auth-context';
 import { KeysProvider } from '../src/lib/keys-context';
 import { installNativeCrypto } from '../src/lib/native-crypto';
@@ -22,6 +23,8 @@ export default function RootLayout() {
   return (
     <KeysProvider>
       <AuthProvider>
+        {/* Every screen is light, so the icons and clock are always dark, whatever the phone's theme. */}
+        <StatusBar style="dark" />
         <Slot />
       </AuthProvider>
     </KeysProvider>

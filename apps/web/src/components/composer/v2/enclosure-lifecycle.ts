@@ -19,6 +19,8 @@ export type EnclosureStage =
   | 'sending'
   | 'finishing'
   | 'enclosed'
+  /** Waiting on the writer: location details cannot be removed from this file. Nothing has been sent. */
+  | 'held'
   | 'failed';
 
 /**
@@ -39,10 +41,13 @@ export const STAGE_LABEL: Record<EnclosureStage, string> = {
   sending: 'Enclosing',
   finishing: 'Finishing',
   enclosed: 'Enclosed',
+  held: 'Location details can’t be removed',
   failed: 'Not enclosed',
 };
 
 export interface PendingEnclosure {
+  /** The writer chose to attach this file as it is. */
+  unchanged?: boolean;
   /** Client-side identity — survives the whole lifecycle, unlike the server's id. */
   id: string;
   name: string;

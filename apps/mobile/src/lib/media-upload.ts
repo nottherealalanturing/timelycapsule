@@ -1,5 +1,6 @@
 import type { CompletedMediaPart, MediaItem } from '@tc/contracts';
 import { generateSalt, toBase64Url } from '@tc/crypto';
+import { sanitizeMedia } from '@tc/media-sanitize';
 import { RAW_KEY_OVERHEAD } from '@tc/crypto/v2';
 import { File } from 'expo-file-system';
 import { mediaApi } from './api-client';
@@ -74,6 +75,8 @@ export interface EncloseTarget {
   encrypt: (mediaId: string, bytes: Uint8Array) => Promise<Uint8Array>;
   /** The real name and type are content: they go inside the encrypted letter. */
   describe: (mediaId: string, info: FileInfo) => void;
+  /** Asked when a photo or video cannot have its location details removed. False cancels the attachment. */
+  confirmUnchanged: (name: string) => Promise<boolean>;
 }
 
 /**
@@ -81,8 +84,8 @@ export interface EncloseTarget {
  * gets a fixed name and only the broad kind of file.
  *
  * `ticketIdempotencyKey` is generated **once** by the caller when an item is
- * first enclosed, and passed back in unchanged on every retry of *this same
- * item* — see `mediaApi.createTicket`'s own header comment for why: if an
+ * first enclosed, and passed back in unchanged while the server's answer to it
+ * is unknown; a new one only after the row it made is confirmed gone — see `mediaApi.createTicket`'s own header comment for why: if an
  * earlier attempt's `POST .../media/tickets` actually reached and was
  * processed by the server but its response never reached this client (a
  * dropped connection, not a rejection), retrying with the same key replays
@@ -93,6 +96,9 @@ export interface EncloseTarget {
  * legitimately differ between attempts (different parts may fail/succeed
  * each try), so a stable key there would risk an `idempotency_conflict`
  * against a *body* that was never wrong, only re-computed.
+ *
+ * Location and device details are removed from photos and videos before anything else happens. Returns null when
+ * the sender cancels a file that cannot be cleaned; nothing has been sent for it.
  */
 export async function encloseMedia(
   capsuleId: string,
@@ -100,11 +106,14 @@ export async function encloseMedia(
   ticketIdempotencyKey: string,
   target: EncloseTarget,
   onProgress: (progress: EncloseProgress) => void,
-): Promise<MediaItem> {
+): Promise<MediaItem | null> {
   onProgress({ stage: 'encrypting', partsDone: 0, partsTotal: 1 });
 
   // The only plaintext copy this pipeline holds: a local variable, never stored or logged.
   const plaintext = await new File(media.uri).bytes();
+  if (sanitizeMedia(plaintext, media.mimeType).status === 'unsupported' && !(await target.confirmUnchanged(media.name))) {
+    return null;
+  }
 
   // The ticket comes first: the server's id for the file is bound into its encryption.
   const ticket = await target.createTicket(
@@ -112,6 +121,8 @@ export async function encloseMedia(
     { name: NEUTRAL_NAME, mime: neutralMime(media.mimeType), sizeBytes: plaintext.length + RAW_KEY_OVERHEAD },
     ticketIdempotencyKey,
   );
+  // Told at once: whatever fails from here on has left a row on the server that the caller must be able to name.
+  onProgress({ stage: 'encrypting', partsDone: 0, partsTotal: ticket.parts.length, mediaId: ticket.mediaId });
   const encrypted = await target.encrypt(ticket.mediaId, plaintext);
   target.describe(ticket.mediaId, { name: media.name, mime: media.mimeType });
 

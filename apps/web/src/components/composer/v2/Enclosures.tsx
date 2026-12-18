@@ -1,6 +1,7 @@
 'use client';
 
 import type { MediaItem } from '@tc/contracts';
+import { ATTACHMENT_METADATA_NOTICE } from '@tc/media-sanitize';
 import { Button, cn, Hallmark } from '@tc/ui-web';
 import { useEffect, useRef, useState } from 'react';
 import { formatBytes } from '../../../lib/enclosure-media';
@@ -30,6 +31,7 @@ export interface EnclosuresProps {
   onRemoveMedia: (item: MediaItem) => void;
   onRemovePending: (id: string) => void;
   onRetryPending: (id: string) => void;
+  onAttachUnchanged: (id: string) => void;
   onRemovePlace: () => void;
   onCaption: (item: MediaItem, caption: string) => void;
   onReorder: (item: MediaItem, direction: -1 | 1) => void;
@@ -78,6 +80,7 @@ export function Enclosures({
   onRemoveMedia,
   onRemovePending,
   onRetryPending,
+  onAttachUnchanged,
   onRemovePlace,
   onCaption,
   onReorder,
@@ -209,6 +212,31 @@ export function Enclosures({
                 {stageReading(p)}
               </span>
 
+              {p.stage === 'held' ? (
+                <span className="flex w-full flex-col gap-1.5">
+                  <span className="text-[length:var(--text-caption)] text-secondary">
+                    It may say where it was taken and on what device, and the recipient could see that.
+                  </span>
+                  <span className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => onAttachUnchanged(p.id)}
+                      className="px-1 text-[length:var(--text-caption)] text-[var(--color-interactive)]"
+                    >
+                      Attach unchanged
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onRemovePending(p.id)}
+                      aria-label={`Cancel ${p.name}`}
+                      className="px-1 text-[length:var(--text-caption)] text-secondary"
+                    >
+                      Cancel
+                    </button>
+                  </span>
+                </span>
+              ) : null}
+
               {p.stage === 'failed' ? (
                 <span className="flex shrink-0 items-center gap-1">
                   {/* A stopped enclosure is recoverable where the file is
@@ -267,6 +295,9 @@ export function Enclosures({
               actually hit — Guest's whole design is "you can do this now,
               an account gives you more room," not a wall that appears
               without warning. */}
+          {capabilities.enclosures ? (
+            <p className="text-[length:var(--text-caption)] text-secondary">{ATTACHMENT_METADATA_NOTICE}</p>
+          ) : null}
           {allowanceHint ? (
             <p className="text-[length:var(--text-caption)] text-secondary">{allowanceHint}</p>
           ) : null}
