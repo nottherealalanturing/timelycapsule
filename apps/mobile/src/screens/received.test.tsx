@@ -17,6 +17,7 @@ import type { ReceivedCapsulesState } from '../lib/use-received-capsules';
  * (not mocked) and pick up this same mock transitively, so this exercises
  * the real integration between the screen and those components.
  */
+vi.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }) }));
 vi.mock('react-native', () => ({
   View: 'View',
   Text: 'Text',

@@ -6,6 +6,7 @@ import { encloseMedia, randomIdempotencyKey, type EncloseStage, type EncloseTarg
 import type { FileInfo } from './v2/letter';
 import type { PickedMedia } from './media-source';
 import { releaseRecording } from './recording-file';
+import { deleteRow, rowAfterFailure } from './upload-rows';
 
 /**
  * A file this screen is (or was) working on, distinct from `MediaItem`
@@ -42,7 +43,7 @@ export interface MediaEnclosuresController {
   enclose: (media: PickedMedia) => void;
   /** Re-attempts a failed item using the bytes already held in memory — a no-op for an orphaned row (see the type comment above). */
   retry: (id: number) => void;
-  /** Removes a pending/failed row locally, and best-effort deletes its server-side ticket if one was ever created. */
+  /** Removes a pending/failed row, keeping it on screen until the server has deleted whatever it made. */
   removePending: (id: number) => void;
   /** Detaches an already-`ready` item — a real, immediate server delete (`DELETE /media/:id`), not a local-only hide. */
   removeItem: (item: MediaItem) => void;
@@ -128,10 +129,48 @@ export function useMediaEnclosures(
     setPending((prev) => prev.map((p) => (p.id === id ? { ...p, ...patch } : p)));
   }, []);
 
+  // The handlers below read the current rows without doing their work inside a state updater.
+  const pendingRef = useRef(pending);
+  useEffect(() => {
+    pendingRef.current = pending;
+  }, [pending]);
+
+  const listRows = useCallback(() => capsulesApi.media(capsuleId), [capsuleId]);
+
+  /** The upload is on the server and ready: drop the row this screen was tracking. */
+  const settle = useCallback(
+    async (id: number, media: PickedMedia) => {
+      if (!mountedRef.current) {
+        releaseRecording(media);
+        return;
+      }
+      await refresh();
+      setPending((prev) => prev.filter((p) => p.id !== id));
+      releaseRecording(media);
+    },
+    [refresh],
+  );
+
+  /** For an item removed while it was still uploading: its row goes once the upload has settled. */
+  const dropRemoved = useCallback(
+    async (media: PickedMedia, mediaId: string | undefined) => {
+      releaseRecording(media);
+      if (!mediaId) return;
+      await deleteRow(() => mediaApi.delete(mediaId)).then(
+        () => letterRef.current?.describe(mediaId, null),
+        () => {},
+      );
+      // A row that could not be deleted shows up again here, where it can be removed.
+      if (mountedRef.current) await refresh().catch(() => {});
+    },
+    [refresh],
+  );
+
   const runEnclose = useCallback(
     async (id: number, media: PickedMedia, ticketIdempotencyKey: string) => {
       const writer = letterRef.current;
       if (!writer) return;
+      let mediaId: string | undefined;
       inFlightRef.current.add(id);
       try {
         const target: EncloseTarget = {
@@ -143,44 +182,37 @@ export function useMediaEnclosures(
           confirmUnchanged: writer.confirmUnchanged ?? (async () => false),
         };
         const enclosed = await encloseMedia(capsuleId, media, ticketIdempotencyKey, target, (progress) => {
-          update(id, { stage: progress.stage, partsDone: progress.partsDone, partsTotal: progress.partsTotal, mediaId: progress.mediaId });
+          mediaId = progress.mediaId ?? mediaId;
+          update(id, { stage: progress.stage, partsDone: progress.partsDone, partsTotal: progress.partsTotal, mediaId });
         });
         if (enclosed === null) {
-          // Cancelled by the sender: clear the row, and anything an earlier attempt left on the server.
-          setPending((prev) => {
-            const item = prev.find((p) => p.id === id);
-            if (item?.mediaId) void mediaApi.delete(item.mediaId).catch(() => {});
-            return prev.filter((p) => p.id !== id);
-          });
+          // Cancelled by the sender before anything was sent.
+          setPending((prev) => prev.filter((p) => p.id !== id));
           releaseRecording(media);
           return;
         }
-        if (!mountedRef.current) {
-          releaseRecording(media);
-          return;
-        }
-        await refresh();
-        setPending((prev) => prev.filter((p) => p.id !== id));
-        releaseRecording(media);
+        if (removedRef.current.has(id)) await dropRemoved(media, mediaId);
+        else await settle(id, media);
       } catch (err) {
-        // The thrown error is always a plain status/shape message (see
-        // media-upload.ts's own throw sites) — never plaintext, ciphertext,
-        // or key material — but it is still not shown to the user verbatim;
-        // a stated, calm sentence matches this product's established error
-        // copy convention (`AutosaveIndicator`, `ErrorState`) better than an
-        // HTTP status code would. `describeEncloseFailure` (E1.4.10) maps
-        // the real server codes reachable here (`file_too_large`,
-        // `unsupported_media_type`, `quota_exceeded`) to specific,
-        // non-retryable copy — network/unmapped failures keep the exact
-        // original generic-but-retryable message.
+        if (removedRef.current.has(id)) {
+          await dropRemoved(media, mediaId);
+          return;
+        }
+        // Only the reply may have been lost: an upload the server has finished is not a failure.
+        const row = mediaId ? await rowAfterFailure(listRows, mediaId).catch(() => undefined) : undefined;
+        if (row?.status === 'ready') {
+          await settle(id, media).catch(() => {});
+          return;
+        }
+        // The thrown error is always a plain status/shape message, but it is still not shown verbatim:
+        // `describeEncloseFailure` (E1.4.10) maps the reachable server codes to specific copy.
         const problem = describeEncloseFailure(err);
         update(id, { stage: 'failed', error: problem.message, retryable: problem.retryable });
-        if (removedRef.current.has(id)) releaseRecording(media); // removed while it was still uploading
       } finally {
         inFlightRef.current.delete(id);
       }
     },
-    [capsuleId, refresh, update],
+    [capsuleId, dropRemoved, listRows, settle, update],
   );
 
   const enclose = useCallback(
@@ -196,32 +228,88 @@ export function useMediaEnclosures(
     [runEnclose],
   );
 
+  /**
+   * While no row is known for an item, the request's outcome is unknown and the same key is sent again, so the
+   * server answers with the ticket it already made, if it made one. Once a row is known, the server is asked
+   * what became of it: a finished one is kept, an unfinished one is removed first, and only then is a new
+   * upload started under a new key. That is never two rows for one file.
+   */
   const retry = useCallback(
     (id: number) => {
-      setPending((prev) => {
-        const item = prev.find((p) => p.id === id);
-        if (!item?.media || !item.ticketIdempotencyKey) return prev;
-        void runEnclose(id, item.media, item.ticketIdempotencyKey);
-        return prev.map((p) => (p.id === id ? { ...p, stage: 'encrypting', partsDone: 0, partsTotal: 1, error: undefined, retryable: undefined } : p));
-      });
+      const item = pendingRef.current.find((p) => p.id === id);
+      const media = item?.media;
+      let key = item?.ticketIdempotencyKey;
+      if (!item || !media || !key || inFlightRef.current.has(id)) return;
+      inFlightRef.current.add(id);
+      update(id, { stage: 'encrypting', partsDone: 0, partsTotal: 1, error: undefined, retryable: undefined });
+      void (async () => {
+        const { mediaId } = item;
+        if (mediaId) {
+          try {
+            const row = await rowAfterFailure(listRows, mediaId);
+            if (row?.status === 'ready') {
+              await settle(id, media);
+              inFlightRef.current.delete(id);
+              return;
+            }
+            if (row) await deleteRow(() => mediaApi.delete(mediaId));
+          } catch (err) {
+            inFlightRef.current.delete(id);
+            update(id, { stage: 'failed', error: describeEncloseFailure(err).message, retryable: true });
+            if (removedRef.current.has(id)) releaseRecording(media);
+            return;
+          }
+          letterRef.current?.describe(mediaId, null);
+          key = randomIdempotencyKey();
+          update(id, { mediaId: undefined, ticketIdempotencyKey: key });
+        }
+        if (removedRef.current.has(id)) {
+          inFlightRef.current.delete(id);
+          releaseRecording(media);
+          return;
+        }
+        await runEnclose(id, media, key);
+      })();
     },
-    [runEnclose],
+    [listRows, runEnclose, settle, update],
   );
 
-  const removePending = useCallback((id: number) => {
-    removedRef.current.add(id);
-    setPending((prev) => {
-      const item = prev.find((p) => p.id === id);
-      if (item?.media && !inFlightRef.current.has(id)) releaseRecording(item.media);
-      if (item?.mediaId) {
-        void mediaApi.delete(item.mediaId).catch(() => {
-          // Best-effort cleanup, matching web's own `onRemovePending` — the
-          // row is already gone from this screen either way.
-        });
+  /**
+   * A row left unfinished on the server stops the capsule being sealed, so the item leaves the screen only once
+   * the server has let it go. One still uploading is cleared at once, and its row when the upload settles.
+   */
+  const removePending = useCallback(
+    (id: number) => {
+      const item = pendingRef.current.find((p) => p.id === id);
+      if (!item) return;
+      const drop = () => {
+        if (mountedRef.current) setPending((prev) => prev.filter((p) => p.id !== id));
+      };
+      if (inFlightRef.current.has(id)) {
+        removedRef.current.add(id);
+        const current = item.mediaId;
+        // Stops the upload now; `dropRemoved` repeats it when the upload settles, in case this did not get through.
+        if (current) void deleteRow(() => mediaApi.delete(current)).catch(() => {});
+        drop();
+        return;
       }
-      return prev.filter((p) => p.id !== id);
-    });
-  }, []);
+      const { media, mediaId } = item;
+      if (!mediaId) {
+        if (media) releaseRecording(media);
+        drop();
+        return;
+      }
+      void deleteRow(() => mediaApi.delete(mediaId)).then(
+        () => {
+          letterRef.current?.describe(mediaId, null);
+          if (media) releaseRecording(media);
+          drop();
+        },
+        () => update(id, { stage: 'failed', error: 'Could not remove this. Check your connection and try again.' }),
+      );
+    },
+    [update],
+  );
 
   const removeItem = useCallback(
     (item: MediaItem) => {
@@ -231,8 +319,7 @@ export function useMediaEnclosures(
       // during E1.4.7's own device verification). The row simply stays
       // visible until the next successful refresh; there is no separate
       // "detach failed" UI to invent for what remains a rare edge case.
-      void mediaApi
-        .delete(item.id)
+      void deleteRow(() => mediaApi.delete(item.id))
         .then(() => {
           letterRef.current?.describe(item.id, null);
           return refresh();

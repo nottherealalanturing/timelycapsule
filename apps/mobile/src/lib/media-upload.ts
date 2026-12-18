@@ -84,8 +84,8 @@ export interface EncloseTarget {
  * gets a fixed name and only the broad kind of file.
  *
  * `ticketIdempotencyKey` is generated **once** by the caller when an item is
- * first enclosed, and passed back in unchanged on every retry of *this same
- * item* — see `mediaApi.createTicket`'s own header comment for why: if an
+ * first enclosed, and passed back in unchanged while the server's answer to it
+ * is unknown; a new one only after the row it made is confirmed gone — see `mediaApi.createTicket`'s own header comment for why: if an
  * earlier attempt's `POST .../media/tickets` actually reached and was
  * processed by the server but its response never reached this client (a
  * dropped connection, not a rejection), retrying with the same key replays
@@ -121,6 +121,8 @@ export async function encloseMedia(
     { name: NEUTRAL_NAME, mime: neutralMime(media.mimeType), sizeBytes: plaintext.length + RAW_KEY_OVERHEAD },
     ticketIdempotencyKey,
   );
+  // Told at once: whatever fails from here on has left a row on the server that the caller must be able to name.
+  onProgress({ stage: 'encrypting', partsDone: 0, partsTotal: ticket.parts.length, mediaId: ticket.mediaId });
   const encrypted = await target.encrypt(ticket.mediaId, plaintext);
   target.describe(ticket.mediaId, { name: media.name, mime: media.mimeType });
 

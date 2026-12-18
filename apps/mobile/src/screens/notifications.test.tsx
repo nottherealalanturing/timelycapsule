@@ -17,6 +17,7 @@ import type { NotificationsState } from '../lib/use-notifications';
  * exactly what these tests exercise, and a string mock would never call
  * `renderItem` at all.
  */
+vi.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }) }));
 vi.mock('react-native', () => {
   // vi.mock factories are hoisted above this file's own imports, so a
   // top-level `import React from 'react'` isn't reachable in here yet

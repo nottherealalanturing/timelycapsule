@@ -19,6 +19,8 @@ export interface GuestCapsule {
   keyRecord: string;
   pin: DraftPin | null;
   sealed: boolean;
+  /** Set once the unsealed letter is safely in an account's local draft, so it is never moved twice. */
+  letterMoved?: boolean;
 }
 
 export interface GuestSession {
@@ -39,7 +41,10 @@ export async function loadGuest(): Promise<GuestSession | null> {
 
 export const saveGuest = (session: GuestSession): Promise<void> => setSecret(KEY, JSON.stringify(session));
 
+/** Drops the guest session and capsule key, and leaves any unsealed letter on the phone. */
+export const forgetGuestSession = (): Promise<void> => deleteSecret(KEY);
+
 export async function clearGuest(): Promise<void> {
-  await deleteSecret(KEY);
+  await forgetGuestSession();
   await clearGuestDraft().catch(() => {});
 }

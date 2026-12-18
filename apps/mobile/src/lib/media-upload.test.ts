@@ -220,9 +220,10 @@ describe('media-upload.ts', () => {
         mediaIds.push(p.mediaId);
       });
 
-      expect(stages).toEqual(['encrypting', 'sending', 'sending', 'finishing', 'enclosed']);
-      expect(mediaIds[0]).toBeUndefined(); // not known yet during 'encrypting'
-      expect(mediaIds.slice(1)).toEqual([MEDIA_ID, MEDIA_ID, MEDIA_ID, MEDIA_ID]);
+      // Reported again once the ticket exists, so a failure while encrypting still names the server's row.
+      expect(stages).toEqual(['encrypting', 'encrypting', 'sending', 'sending', 'finishing', 'enclosed']);
+      expect(mediaIds[0]).toBeUndefined(); // no ticket yet
+      expect(mediaIds.slice(1)).toEqual([MEDIA_ID, MEDIA_ID, MEDIA_ID, MEDIA_ID, MEDIA_ID]);
     });
 
     it('throws (and never calls complete) when a part PUT fails, without swallowing the error', async () => {

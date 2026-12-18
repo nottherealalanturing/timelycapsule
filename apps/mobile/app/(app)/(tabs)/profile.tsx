@@ -1,7 +1,9 @@
 import { useState } from 'react';
 import { ActivityIndicator, Alert, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { useRouter } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Button } from '../../../src/components/form';
+import { PrivacyLink } from '../../../src/components/privacy-link';
 import { useKeys } from '../../../src/lib/keys-context';
 import { useAuth } from '../../../src/lib/auth-context';
 import { hasRecipientTokens } from '../../../src/lib/recipient-token-store';
@@ -16,6 +18,7 @@ import { colors, radius, space } from '../../../src/lib/tokens';
  * it.
  */
 export default function ProfileTab() {
+  const insets = useSafeAreaInsets();
   const { user, logout } = useAuth();
   const { keys } = useKeys();
   const router = useRouter();
@@ -47,12 +50,13 @@ export default function ProfileTab() {
   };
 
   return (
-    <View style={styles.container}>
+    <View style={[styles.container, { paddingTop: insets.top + space[6] }]}>
       <Text style={styles.title} accessibilityRole="header">
         Profile
       </Text>
       {user ? <Text style={styles.email}>{user.email}</Text> : null}
       {keys?.kind === 'v2' ? <Button quiet label="Recovery key and passphrase" onPress={() => router.push('/(app)/security')} /> : null}
+      <PrivacyLink />
       <Button quiet label="Delete account" onPress={() => router.push('/(app)/delete-account')} />
       <TouchableOpacity
         style={[styles.button, loggingOut && styles.buttonDisabled]}

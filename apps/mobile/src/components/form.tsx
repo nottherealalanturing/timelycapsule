@@ -1,11 +1,15 @@
 import { useState, type ReactNode } from 'react';
 import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type TextInputProps } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { colors, fontSize, fontWeight, radius, space } from '../lib/tokens';
 
 /** The few pieces the key, sign-up and guest screens are built from. */
 export function Screen({ title, description, children }: { title: string; description?: string; children: ReactNode }) {
+  const insets = useSafeAreaInsets();
+  // The app draws under the status bar. The inset is outside the scroll view, so scrolled content is clipped
+  // below the clock instead of passing behind it.
   return (
-    <KeyboardAvoidingView style={styles.screen} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
+    <KeyboardAvoidingView style={[styles.screen, { paddingTop: insets.top }]} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
         <Text style={styles.title} accessibilityRole="header">
           {title}

@@ -45,6 +45,7 @@ vi.mock('./media-upload', () => ({
 let keySeq = 0;
 
 const { useMediaEnclosures } = await import('./use-media-enclosures');
+const { ApiClientError } = await import('./api-client');
 
 function mediaItemFixture(overrides: Partial<MediaItem> = {}): MediaItem {
   return {
@@ -408,6 +409,96 @@ describe('useMediaEnclosures', () => {
         errorSpy.mockRestore();
       }
     });
+  });
+});
+
+describe('recovering from a failed upload', () => {
+  const serverDown = () => new ApiClientError('internal_error', 'Something went wrong', 500);
+  const row = (status: MediaItem['status']) => ({ data: [mediaItemFixture({ id: 'media-1', status })] });
+
+  /** The first attempt fails, after its ticket when `mediaId` is given; later ones never settle. */
+  async function failOnce(mediaId?: string) {
+    encloseMediaFn.mockImplementationOnce(async (...args: unknown[]) => {
+      if (mediaId) (args[4] as (p: unknown) => void)({ stage: 'sending', partsDone: 0, partsTotal: 1, mediaId });
+      throw serverDown();
+    });
+    encloseMediaFn.mockReturnValue(new Promise(() => {}));
+    const h = await render();
+    await flush();
+    return h;
+  }
+  const keys = () => encloseMediaFn.mock.calls.map((call) => call[2]);
+
+  it('sends the same key again while no row is known, since the request may have been done', async () => {
+    mediaListFn.mockResolvedValue({ data: [] });
+    const h = await failOnce();
+    await h.act(() => h.current.enclose(pickedMediaFixture()));
+    await h.act(() => h.current.retry(h.current.pending[0]!.id));
+    await flush();
+
+    expect(keys()).toEqual([keys()[0], keys()[0]]);
+    expect(deleteMediaFn).not.toHaveBeenCalled();
+  });
+
+  it('removes an unfinished row, and only then starts again under a new key', async () => {
+    mediaListFn.mockResolvedValue({ data: [] });
+    const h = await failOnce('media-1');
+    mediaListFn.mockResolvedValue(row('uploading'));
+    await h.act(() => h.current.enclose(pickedMediaFixture()));
+    deleteMediaFn.mockImplementationOnce(async () => {
+      expect(encloseMediaFn).toHaveBeenCalledTimes(1);
+    });
+    await h.act(() => h.current.retry(h.current.pending[0]!.id));
+    await flush();
+
+    expect(deleteMediaFn).toHaveBeenCalledWith('media-1');
+    expect(encloseMediaFn).toHaveBeenCalledTimes(2);
+    expect(keys()[1]).not.toBe(keys()[0]);
+  });
+
+  it.each([
+    ['the server cannot be asked', () => mediaListFn.mockRejectedValue(new Error('offline'))],
+    ['the unfinished row cannot be removed', () => deleteMediaFn.mockRejectedValue(serverDown())],
+  ])('does not start a second upload when %s', async (_case, arrange) => {
+    mediaListFn.mockResolvedValue({ data: [] });
+    const h = await failOnce('media-1');
+    mediaListFn.mockResolvedValue(row('uploading'));
+    await h.act(() => h.current.enclose(pickedMediaFixture()));
+    arrange();
+    await h.act(() => h.current.retry(h.current.pending[0]!.id));
+    await flush();
+
+    expect(encloseMediaFn).toHaveBeenCalledTimes(1);
+    expect(h.current.pending[0]).toMatchObject({ stage: 'failed', retryable: true, mediaId: 'media-1' });
+  });
+
+  it('counts an upload as done when the server finished it and only the reply was lost', async () => {
+    mediaListFn.mockResolvedValue({ data: [] });
+    const h = await failOnce('media-1');
+    mediaListFn.mockResolvedValue(row('ready'));
+    await h.act(() => h.current.enclose(pickedMediaFixture()));
+    await flush();
+
+    expect(h.current.pending).toEqual([]);
+    expect(h.current.items.map((m) => m.id)).toEqual(['media-1']);
+    expect(deleteMediaFn).not.toHaveBeenCalled();
+  });
+
+  it('keeps an item whose row could not be removed, and drops it once it can', async () => {
+    mediaListFn.mockResolvedValue({ data: [] });
+    const h = await failOnce('media-1');
+    mediaListFn.mockResolvedValue(row('uploading'));
+    await h.act(() => h.current.enclose(pickedMediaFixture()));
+    deleteMediaFn.mockRejectedValueOnce(serverDown());
+
+    await h.act(() => h.current.removePending(h.current.pending[0]!.id));
+    expect(h.current.pending).toHaveLength(1);
+    expect(h.current.pending[0]!.error).toContain('Could not remove this.');
+
+    // Already gone on the server counts as removed.
+    deleteMediaFn.mockRejectedValueOnce(new ApiClientError('not_found', 'Media item not found', 404));
+    await h.act(() => h.current.removePending(h.current.pending[0]!.id));
+    expect(h.current.pending).toEqual([]);
   });
 });
 

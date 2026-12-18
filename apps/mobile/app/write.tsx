@@ -7,6 +7,7 @@ import { Body, Button, Field, Problem, Screen } from '../src/components/form';
 import { ErrorState } from '../src/components/error-state';
 import { LoadingState } from '../src/components/loading-state';
 import { MediaSourceSheet } from '../src/components/media-source-sheet';
+import { PermissionNotice, type DeniedPermission } from '../src/components/permission-notice';
 import { VoiceRecorder } from '../src/components/voice-recorder';
 import { useAuth } from '../src/lib/auth-context';
 import { confirmAttachUnchanged } from '../src/lib/confirm-unchanged';
@@ -37,6 +38,7 @@ export default function WriteScreen() {
   const [picking, setPicking] = useState(false);
   const [sheet, setSheet] = useState(false);
   const [recording, setRecording] = useState(false);
+  const [denied, setDenied] = useState<DeniedPermission | null>(null);
   const signedIn = authState === 'authenticated';
 
   const back = <Button quiet label={signedIn ? 'Back to my capsules' : 'Back to log in'} onPress={() => router.replace('/')} />;
@@ -81,12 +83,14 @@ export default function WriteScreen() {
 
   const pick = async (source: MediaSourceKind) => {
     setSheet(false);
+    setDenied(null);
     if (source === 'voice') {
       setRecording(true);
       return;
     }
     const result = await pickForSource(source);
     if (result.status === 'picked') for (const item of result.media) await guest.attach(item);
+    else if (result.status === 'permission_denied' && source !== 'file') setDenied({ source, canAskAgain: result.canAskAgain });
   };
 
   return (
@@ -114,6 +118,37 @@ export default function WriteScreen() {
             </Pressable>
           </View>
         ))}
+        {guest.failed.map((item) => (
+          <View key={item.id} style={styles.failed}>
+            <Text style={styles.rowName} numberOfLines={1}>
+              {item.media.name}
+            </Text>
+            <Text style={styles.failedText} accessibilityRole="alert">
+              Not added, so it will not be sealed. {item.message}
+            </Text>
+            <View style={styles.actions}>
+              {item.retryable ? (
+                <Pressable
+                  onPress={() => void guest.retryAttachment(item.id)}
+                  disabled={guest.busy !== null}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Retry ${item.media.name}`}
+                >
+                  <Text style={styles.remove}>Try again</Text>
+                </Pressable>
+              ) : null}
+              <Pressable
+                onPress={() => void guest.removeFailed(item.id)}
+                disabled={guest.busy !== null}
+                accessibilityRole="button"
+                accessibilityLabel={`Remove ${item.media.name}`}
+              >
+                <Text style={styles.remove}>Remove</Text>
+              </Pressable>
+            </View>
+          </View>
+        ))}
+        <PermissionNotice denied={denied} />
         <Button quiet label="Add a file (5 MB in all)" onPress={() => setSheet(true)} busy={guest.busy === 'attaching'} />
         <Body>{ATTACHMENT_METADATA_NOTICE}</Body>
 
@@ -149,7 +184,8 @@ export default function WriteScreen() {
         ) : null}
 
         <Problem text={schedule?.message ?? (tooFar ? 'Without an account a capsule can wait up to a year.' : null)} />
-        <Problem text={blocker ?? guest.problem} />
+        <Problem text={guest.problem} />
+        <Problem text={blocker ?? null} />
         <Body>Once sealed it cannot be changed.</Body>
         <Button label="Seal capsule" onPress={() => void guest.seal()} disabled={!ready} busy={guest.busy === 'sealing'} />
         {back}
@@ -167,6 +203,9 @@ const styles = StyleSheet.create({
   row: { flexDirection: 'row', justifyContent: 'space-between', gap: space[3] },
   rowName: { flex: 1, fontSize: fontSize.body, color: colors.ink },
   remove: { fontSize: fontSize.body, color: colors.brass },
+  failed: { gap: space[1] },
+  failedText: { fontSize: fontSize.body, color: colors.danger },
+  actions: { flexDirection: 'row', gap: space[4] },
   choices: { flexDirection: 'row', flexWrap: 'wrap', gap: space[2] },
   choice: { borderWidth: 1, borderColor: colors.rule, borderRadius: radius.input, paddingVertical: space[2], paddingHorizontal: space[3] },
   choiceText: { fontSize: fontSize.body, color: colors.ink, fontWeight: fontWeight.medium },

@@ -1,6 +1,7 @@
 import type { ReceivedCapsule } from '@tc/contracts';
 import { useCallback } from 'react';
 import { Alert, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { CapsuleRow } from '../../../src/components/capsule-row';
 import { EmptyState } from '../../../src/components/empty-state';
 import { ErrorState } from '../../../src/components/error-state';
@@ -32,6 +33,7 @@ const SECTION_HEADING: Record<ReceivedCapsule['section'], string> = {
  * mock, with no separate mock needed for a virtualized list component.
  */
 export default function ReceivedTab() {
+  const insets = useSafeAreaInsets();
   const { state, retry } = useReceivedCapsules();
   /**
    * There is nothing to navigate to: a received capsule opens only through its
@@ -48,7 +50,7 @@ export default function ReceivedTab() {
 
   return (
     <View style={styles.container}>
-      <Text style={styles.title} accessibilityRole="header">
+      <Text style={[styles.title, { paddingTop: insets.top + space[6] }]} accessibilityRole="header">
         Received
       </Text>
 
