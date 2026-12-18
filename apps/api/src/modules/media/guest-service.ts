@@ -8,7 +8,7 @@ import { GUEST_STORAGE_ALLOWANCE_BYTES } from '../../lib/guest-limits.js';
 import { capsules, mediaItems } from '../../db/schema/index.js';
 import { assertCanPatch, commitActualStorageUsage } from '../capsules/index.js';
 import { getStorageAdapter } from './get-adapter.js';
-import { adjustCapsuleSizeBytes, buildStorageKey } from './service.js';
+import { adjustCapsuleSizeBytes, buildStorageKey, recordUploadTicket, removeMediaRow } from './service.js';
 import { toMediaItem } from './mappers.js';
 import { discardUnlessNewFormat } from './format-check.js';
 import { v2Enabled } from '../protocol/index.js';
@@ -109,31 +109,27 @@ export async function createGuestMediaTicket(
 
   const created = await getStorageAdapter().createMultipartUpload(storageKey, partCount);
 
-  await db.insert(mediaItems).values({
-    id: mediaId,
-    capsuleId,
-    // No uploader — no user exists yet. Nullable since M5 (see the schema
-    // comment on `media_items.uploader_id`), left null even after a later
-    // claim: ownership lives on the capsule row, not here.
-    uploaderId: null,
-    kind,
-    storageKey,
-    originalName: input.name,
-    mime: input.mime,
-    sizeBytes: input.sizeBytes,
-    position: input.position ?? maxPosition + 1,
-    status: 'uploading',
-    encMeta: { uploadId: created.uploadId },
-  });
-
-  await audit(db, {
-    actorType: 'guest',
-    actorId: guestSessionId,
-    action: 'media.ticket_created',
-    subjectType: 'capsule',
-    subjectId: capsuleId,
-    metadata: { mediaId },
-  });
+  await recordUploadTicket(
+    db,
+    {
+      id: mediaId,
+      capsuleId,
+      // No uploader — no user exists yet. Nullable since M5 (see the schema
+      // comment on `media_items.uploader_id`), left null even after a later
+      // claim: ownership lives on the capsule row, not here.
+      uploaderId: null,
+      kind,
+      storageKey,
+      originalName: input.name,
+      mime: input.mime,
+      sizeBytes: input.sizeBytes,
+      position: input.position ?? maxPosition + 1,
+      status: 'uploading',
+      encMeta: { uploadId: created.uploadId },
+    },
+    created.uploadId,
+    { actorType: 'guest', actorId: guestSessionId, action: 'media.ticket_created', subjectType: 'capsule', subjectId: capsuleId, metadata: { mediaId } },
+  );
 
   return { mediaId, uploadId: created.uploadId, parts: created.parts };
 }
@@ -237,22 +233,9 @@ export async function deleteGuestMedia(db: Database, guestSessionId: string, med
   assertCanPatch(capsule);
   const capsuleId = capsule.id;
 
-  const adapter = getStorageAdapter();
-  if (row.storageKey) {
-    if (row.status === 'uploading') {
-      const uploadId = (row.encMeta as { uploadId?: string } | null)?.uploadId;
-      if (uploadId) {
-        await adapter.abortMultipartUpload(row.storageKey, uploadId);
-      }
-    } else {
-      await adapter.deleteObject(row.storageKey);
-    }
-  }
-
-  await db.delete(mediaItems).where(eq(mediaItems.id, mediaId));
-
-  if (row.status === 'ready' && row.sizeBytes) {
-    await adjustCapsuleSizeBytes(db, capsuleId, -row.sizeBytes);
+  const gone = await removeMediaRow(db, row);
+  if (gone?.status === 'ready' && gone.sizeBytes) {
+    await adjustCapsuleSizeBytes(db, capsuleId, -gone.sizeBytes);
   }
 
   await audit(db, {
