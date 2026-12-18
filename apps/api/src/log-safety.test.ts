@@ -51,7 +51,8 @@ describe('describing an error for the log', () => {
 
   it('survives getters for message, stack and cause that throw', () => {
     const err = new Error('x');
-    for (const key of ['message', 'stack', 'cause']) {
+    void err.stack; // format the trace first: on Node 20, redefining `stack` after `message` reads the throwing getter
+    for (const key of ['stack', 'message', 'cause']) {
       Object.defineProperty(err, key, { get: () => { throw new Error(ADDRESS); } });
     }
     expect(() => safeErrSerializer(err)).not.toThrow();
